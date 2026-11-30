@@ -1,6 +1,7 @@
 """Semantic memory framework experiments for agent developers."""
 
 from .api import CountRefresh, Memory, Message
+from .compilation import compile
 from .dataflow import SemanticDataflow, Source
 from .memories import (
     ClaudeMemory,
@@ -62,6 +63,7 @@ __all__ = [
     "avg",
     "case_when",
     "collect_list",
+    "compile",
     "count",
     "least",
     "min",

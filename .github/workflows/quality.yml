@@ -36,5 +36,15 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
       - run: bash tools/ci/build_docetl_wheel.sh
-      - run: uv sync --frozen --dev --extra benchmarks --extra zep --extra mem0
+      - run: uv sync --frozen --dev --extra benchmarks --extra zep --extra mem0 --extra named-graph
       - run: PYTHON_DOTENV_DISABLED=1 uv run python -m pytest -q -p no:cacheprovider
+
+  named-graph-wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: bash tools/ci/test_named_graph_wheel.sh

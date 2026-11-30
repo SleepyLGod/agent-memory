@@ -7,13 +7,14 @@ classes against a model that answers deterministically.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 from typing import Any
 
 from dotenv import load_dotenv
@@ -56,7 +57,12 @@ def _canned_value(
         # an explicit answer wins over the declared type, so a list-of-ids selection is servable too;
         # a callable receives the request text, which lets one run answer differently per row
         value = answers[key]
-        return value(raw) if callable(value) else value
+        answer = value(raw) if callable(value) else value
+        if key == "output_rows" and isinstance(answer, list):
+            return json.dumps({"rows": answer})
+        return answer
+    if key == "output_rows" and kind == "string":
+        return json.dumps({"rows": list(rows or ())})
     if kind == "boolean":
         return keeps
     if kind == "array":
@@ -90,7 +96,8 @@ class _CannedHandler(BaseHTTPRequestHandler):
         )
 
         tools = body.get("tools") or []
-        properties = tools[0]["function"]["parameters"]["properties"] if tools else {}
+        json_schema = body.get("response_format", {}).get("json_schema", {}).get("schema", {})
+        properties = tools[0]["function"]["parameters"]["properties"] if tools else json_schema.get("properties", {})
         if properties:
             arguments = {
                 key: _canned_value(
@@ -112,13 +119,16 @@ class _CannedHandler(BaseHTTPRequestHandler):
                         "id": "canned",
                         "type": "function",
                         "function": {
-                            "name": tools[0]["function"]["name"],
+                            "name": tools[0]["function"]["name"] if tools else "unused",
                             "arguments": json.dumps(arguments),
                         },
                     }
                 ],
             }
             finish = "tool_calls"
+            if not tools:
+                message = {"role": "assistant", "content": json.dumps(arguments)}
+                finish = "stop"
         elif server.canned_map_rows is not None:
             # LOTUS asks for emitted rows under a `rows` key (`lotus/structured.py::FLAT_MAP_ROWS_FIELD`)
             message = {
@@ -164,7 +174,7 @@ class _CannedHandler(BaseHTTPRequestHandler):
                 "id": "canned",
                 "object": "chat.completion",
                 "created": 0,
-                "model": "canned",
+                "model": body["model"],
                 "choices": [{"index": 0, "message": message, "finish_reason": finish}],
                 "usage": {
                     "prompt_tokens": 1,
@@ -325,3 +335,56 @@ def require_real_provider(purpose: str) -> tuple[str, str]:
     # the `openai/` route reads this variable, and setting it beats inheriting an unrelated real key
     os.environ["OPENAI_API_KEY"] = key
     return model, base_url
+
+
+class TopKEmbeddings(dict):
+    """Embedding response with observable simulated usage and cost."""
+    _completion_cost = 0.125
+    usage = SimpleNamespace(prompt_tokens=10)
+
+
+class TopKProvider:
+    """Offline ranking responses and call capture for native TopK tests."""
+    def __init__(self) -> None:
+        self.picks: Any = [2, 1, 0]
+        self.embeddings: list[list[str]] = []
+        self.messages: list[str] = []
+        self.cache: dict = {}
+
+    def gen_embedding(self, *, model: str, input: list[str], **kwargs: Any) -> dict:
+        self.embeddings.append(input)
+        return TopKEmbeddings(data=[{"embedding": [1, 0]} for _ in input])
+
+    def call_llm(
+        self, model: str, op: str, messages: list, schema: dict, **kwargs: Any
+    ) -> Any:
+        self.messages.append(messages[0]["content"])
+        arguments = "{" if self.picks is None else json.dumps({"top_picks": self.picks})
+        call = SimpleNamespace(
+            function=SimpleNamespace(name="send_output", arguments=arguments)
+        )
+        choice = SimpleNamespace(
+            message=SimpleNamespace(tool_calls=[call]), finish_reason="tool_calls"
+        )
+        return SimpleNamespace(
+            total_cost=0.5, response=SimpleNamespace(model=model, choices=[choice])
+        )
+
+
+@pytest.fixture
+def topk_backend(monkeypatch: pytest.MonkeyPatch) -> tuple[DocetlAdapter, TopKProvider]:
+    """Run native TopK using a controllable offline provider."""
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-only")
+    adapter = DocetlAdapter(model="openai/gpt-4o-mini")
+    provider = TopKProvider()
+    from docetl.operations.utils import api as engine
+
+    cache = provider.cache
+    monkeypatch.setattr(
+        engine,
+        "cache",
+        nullcontext(SimpleNamespace(get=cache.get, set=cache.__setitem__)),
+    )
+    monkeypatch.setattr(engine, "embedding", provider.gen_embedding)
+    monkeypatch.setattr(type(adapter._context.handle.api), "call_llm", staticmethod(provider.call_llm))
+    return adapter, provider

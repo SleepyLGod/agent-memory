@@ -1,4 +1,4 @@
-"""Deterministic execution for exact relational aggregate state."""
+"""Backend-independent execution for exact relational aggregate state."""
 
 from __future__ import annotations
 

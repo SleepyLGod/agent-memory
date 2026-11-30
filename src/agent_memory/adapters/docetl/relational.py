@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 import json
+import operator
 from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 
+from agent_memory.adapters.algebraic_aggregates import (
+    execute_algebraic_aggregate,
+    is_algebraic_aggregate_query,
+)
+from agent_memory.adapters.docetl.grouping import _groups_for_aggregate, group_record, reduce_groups, restore_group_keys
 from agent_memory.adapters.docetl.dtypes import carry_integer_dtypes
 from agent_memory.adapters.frame_join import (
     bind_join_columns,
@@ -21,7 +27,6 @@ from agent_memory.policy.aggregates import (
     CollectListAggregateSpec,
     MinAggregateSpec,
     SemanticAggregateSpec,
-    is_algebraic_aggregate_spec,
 )
 from agent_memory.policy.expressions import (
     ArithmeticExpr,
@@ -51,9 +56,6 @@ from agent_memory.policy.schema import (
 )
 from agent_memory.runtime.window import over_frames
 
-# Reason: `_groups_for_aggregate` must refuse a frame `sem_groupby` grouped, and that operator is withdrawn,
-#   so its own constant is gone. Naming the column here keeps the refusal from depending on it coming back.
-GROUP_ID_COLUMN = "_agent_memory_group_id"
 _JoinHow = Literal["inner", "left", "right", "outer", "left_anti"]
 
 
@@ -253,7 +255,7 @@ def execute_join(
 
     left, right = _execute_binary_inputs(query, inputs, execute)
     on = tuple(query.params["on"])
-    how = _validated_join_how(str(query.params.get("how", "inner")))
+    how = validated_join_how(query)
 
     if _is_predicate_join(on):
         return _execute_predicate_join(
@@ -261,7 +263,6 @@ def execute_join(
             left,
             right,
             predicates=on,
-            how=how,
         )
 
     keys = tuple(str(column) for column in on)
@@ -345,7 +346,6 @@ def predicate_join_row_ids(
         left_with_ids,
         right_with_ids,
         predicates=predicates,
-        how="inner",
     )
 
     left_alias = relation_alias(query.inputs[0]) or "left"
@@ -442,52 +442,6 @@ def execute_grouped_array_agg(
     )
 
 
-def _groups_for_aggregate(
-    source: pd.DataFrame,
-) -> list[tuple[dict[str, Any], pd.DataFrame]]:
-    """Return grouped frames plus the key values an aggregate output row must preserve.
-
-    Three cases, in the order the LOTUS adapter tests them: a `group_by` frame, whose keys the lowering
-    records in `attrs`; a `sem_groupby` frame, grouped by `(*partition_by, group_id)` and refused while that
-    operator is withdrawn; and a whole frame, which is one group with no keys.
-    """
-
-    keys = tuple(str(key) for key in source.attrs.get("agent_memory_groupby_keys", ()))
-    if keys:
-        return _groups_by_keys(source, keys)
-    if GROUP_ID_COLUMN in source.columns:
-        # Reason: a `sem_groupby` frame is grouped by its cluster id, not as one row. Falling through to the
-        #   whole-frame case would publish a plausible single row, so refuse the shape until that operator
-        #   returns and the branch is implemented.
-        raise NotImplementedError(
-            "agg over a sem_groupby frame is unavailable: semantic grouping is withdrawn"
-        )
-    return [({}, source.reset_index(drop=True).copy())]
-
-
-def _groups_by_keys(
-    source: pd.DataFrame,
-    keys: Sequence[str],
-) -> list[tuple[dict[str, Any], pd.DataFrame]]:
-    """Group frames and carry the key values into aggregate output rows."""
-
-    missing = [column for column in keys if column not in source.columns]
-    if missing:
-        raise ValueError(
-            f"aggregate group key columns not found in DataFrame: {missing}"
-        )
-    if source.empty:
-        return []
-    groups: list[tuple[dict[str, Any], pd.DataFrame]] = []
-    for key, group in source.groupby(list(keys), sort=True, dropna=False):
-        key_values = key if isinstance(key, tuple) else (key,)
-        groups.append(
-            (
-                dict(zip(keys, key_values, strict=True)),
-                group.reset_index(drop=True),
-            )
-        )
-    return groups
 
 
 def execute_min(
@@ -530,68 +484,88 @@ def execute_min(
     )
 
 
+def aggregate_group_row(
+    key_values: Mapping[str, Any], group: pd.DataFrame, aggregates: Sequence[Any],
+    semantic: Mapping[int, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Combine one group's deterministic fields with its indexed semantic answers."""
+    row: dict[str, Any] = dict(key_values)
+    for i, aggregate in enumerate(aggregates):
+        if i in semantic:
+            row.update(semantic[i])
+            continue
+        if isinstance(aggregate, ArrayAggregateSpec):
+            if aggregate.output_col in row:
+                continue
+            row[aggregate.output_col] = _array_records_json(
+                group, aggregate.columns
+            )
+            continue
+        if isinstance(aggregate, CollectListAggregateSpec):
+            if aggregate.output_col in row:
+                continue
+            row[aggregate.output_col] = _collect_list_json(group, aggregate.column)
+            continue
+        if isinstance(aggregate, MinAggregateSpec):
+            if aggregate.output_col in row:
+                continue
+            missing = [
+                column
+                for column in aggregate.columns
+                if column not in group.columns
+            ]
+            if missing:
+                raise ValueError(
+                    f"min input columns not found in aggregate group: {missing}"
+                )
+            row[aggregate.output_col] = _minimum_value(group, aggregate.columns)
+            continue
+        raise TypeError(f"Unsupported aggregate spec: {type(aggregate).__name__}")
+
+    return group_record(key_values, row) if semantic else row
+
+
 def execute_agg(
     query: QueryExpr,
     inputs: Mapping[str, Any],
     execute: Callable[[QueryExpr, Mapping[str, Any]], Any],
+    context: Any = None,
 ) -> Any:
     """Execute grouped aggregate specs over one grouped input."""
 
     group_query = query.inputs[0]
     aggregates: tuple[Any, ...] = tuple(query.params.get("aggregates", ()))
-    for spec in aggregates:
-        if is_algebraic_aggregate_spec(spec):
-            raise NotImplementedError(
-                f"DocETL adapter does not implement {type(spec).__name__} in agg"
-            )
+    if is_algebraic_aggregate_query(query):
+        return execute_algebraic_aggregate(query, inputs, execute)
     if group_query.op not in {"group_by", "sem_groupby"}:
         raise ValueError("agg expects group_by or sem_groupby input")
-    if any(isinstance(aggregate, SemanticAggregateSpec) for aggregate in aggregates):
-        # Reason: a semantic aggregate needs a semantic grouping to aggregate over, and this adapter
-        #   has no `sem_groupby` lowering. Failing here keeps the deterministic aggregates usable
-        #   without pretending the semantic half ran.
-        raise NotImplementedError(
-            "agg with sem_agg(...) requires sem_groupby, which this adapter does not implement yet"
-        )
     source = execute(group_query, inputs)
     if source.empty:
         return pd.DataFrame(columns=list(output_columns(query)))
 
     groups = _groups_for_aggregate(source)
+    semantic = {
+        i: reduce_groups(spec.instruction, spec.input_cols, spec.output_cols, groups, context)
+        for i, spec in enumerate(aggregates) if isinstance(spec, SemanticAggregateSpec)
+    }
 
     rows: list[dict[str, Any]] = []
     for position, (key_values, group) in enumerate(groups):
-        row: dict[str, Any] = dict(key_values)
-        for aggregate in aggregates:
-            if isinstance(aggregate, ArrayAggregateSpec):
-                if aggregate.output_col in row:
-                    continue
-                row[aggregate.output_col] = _array_records_json(
-                    group, aggregate.columns
-                )
-                continue
-            if isinstance(aggregate, CollectListAggregateSpec):
-                if aggregate.output_col in row:
-                    continue
-                row[aggregate.output_col] = _collect_list_json(group, aggregate.column)
-                continue
-            if isinstance(aggregate, MinAggregateSpec):
-                if aggregate.output_col in row:
-                    continue
-                missing = [
-                    column
-                    for column in aggregate.columns
-                    if column not in group.columns
-                ]
-                if missing:
-                    raise ValueError(
-                        f"min input columns not found in aggregate group: {missing}"
-                    )
-                row[aggregate.output_col] = _minimum_value(group, aggregate.columns)
-                continue
-            raise TypeError(f"Unsupported aggregate spec: {type(aggregate).__name__}")
-        rows.append(row)
-    result = pd.DataFrame(rows, columns=list(output_columns(query)))
+        rows.append(aggregate_group_row(
+            key_values, group, aggregates,
+            {i: answers[position] for i, answers in semantic.items()},
+        ))
+    result = aggregate_result(rows, output_columns(query), aggregates)
+    if semantic:
+        restore_group_keys(result, source, groups)
+    return result
+
+
+def aggregate_result(
+    rows: list[dict[str, Any]], columns: Sequence[str], aggregates: Sequence[Any],
+) -> pd.DataFrame:
+    """Build aggregate columns without rounding nullable minimum values."""
+    result = pd.DataFrame(rows, columns=pd.Index(columns))
     for aggregate in aggregates:
         if isinstance(aggregate, MinAggregateSpec):
             result[aggregate.output_col] = pd.Series(
@@ -833,9 +807,12 @@ def _align_columns_by_name(
     return aligned.loc[:, list(columns)].copy()
 
 
-def _validated_join_how(how: str) -> _JoinHow:
-    """Return the validated public join mode."""
+def validated_join_how(query: QueryExpr) -> _JoinHow:
+    """Validate the mode for the given key or predicate join."""
+    how = str(query.params.get("how", "inner"))
     if how in ("inner", "left", "right", "outer", "left_anti"):
+        if how != "inner" and _is_predicate_join(tuple(query.params["on"])):
+            raise NotImplementedError("predicate join currently supports only how='inner'")
         return how
     raise ValueError("join how must be one of: inner, left, right, outer, left_anti")
 
@@ -901,12 +878,8 @@ def _execute_predicate_join(
     right: Any,
     *,
     predicates: tuple[Any, ...],
-    how: str,
 ) -> Any:
     """Execute an inner predicate join with optional equi-join pruning."""
-
-    if how != "inner":
-        raise NotImplementedError("predicate join currently supports only how='inner'")
 
     left_alias = relation_alias(query.inputs[0]) or "left"
     right_alias = relation_alias(query.inputs[1]) or "right"
@@ -1148,24 +1121,31 @@ def _column_values(frame: Any, expr: ColumnExpr) -> Any:
     raise ValueError(f"Column {expr.name!r} not found in DataFrame")
 
 
+_COMPARISONS = {"eq": operator.eq, "ne": operator.ne, "lt": operator.lt,
+                "le": operator.le, "gt": operator.gt, "ge": operator.ge}
+
+
 def _evaluate_comparison(expr: ComparisonExpr, frame: Any) -> Any:
-    """Evaluate a binary comparison expression."""
+    """Compare non-null operands without coercing source types."""
 
     left = evaluate_expr(expr.left, frame)
     right = evaluate_expr(expr.right, frame)
-    if expr.op == "eq":
-        return left == right
-    if expr.op == "ne":
-        return left != right
-    if expr.op == "lt":
-        return left < right
-    if expr.op == "le":
-        return left <= right
-    if expr.op == "gt":
-        return left > right
-    if expr.op == "ge":
-        return left >= right
-    raise ValueError(f"Unsupported comparison expression op: {expr.op!r}")
+    compare = _COMPARISONS.get(expr.op)
+    if compare is None:
+        raise ValueError(f"Unsupported comparison expression op: {expr.op!r}")
+    if not isinstance(left, pd.Series) and not isinstance(right, pd.Series):
+        return compare(left, right)
+    valid = pd.notna(left) & pd.notna(right)
+    if valid.all():
+        return compare(left, right)
+    # Object columns treat None != value as True; nullable columns return NA.
+    # Leave missing comparisons unknown for the existing predicate evaluator.
+    result = pd.Series(pd.NA, index=frame.index, dtype="boolean")
+    if valid.any():
+        a = left[valid] if isinstance(left, pd.Series) else left
+        b = right[valid] if isinstance(right, pd.Series) else right
+        result.loc[valid] = compare(a, b)
+    return result
 
 
 def _evaluate_boolean(expr: BooleanExpr, frame: Any) -> Any:

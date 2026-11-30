@@ -8,6 +8,11 @@ from hashlib import sha256
 import json
 from typing import Any
 
+from agent_memory.adapters.algebraic_aggregates import (
+    execute_aggregate_finalize,
+    execute_aggregate_state,
+    execute_aggregate_state_update,
+)
 from agent_memory.adapters.docetl import relational
 from agent_memory.adapters.docetl.context import (
     DocetlExecutionConfig,
@@ -15,9 +20,11 @@ from agent_memory.adapters.docetl.context import (
     default_docetl_model,
 )
 from agent_memory.adapters.docetl.sem_flat_map import execute_sem_flat_map
+from agent_memory.adapters.docetl.grouping import execute_groupby, execute_reduce
 from agent_memory.adapters.docetl.sem_filter import execute_sem_filter
 from agent_memory.adapters.docetl.sem_join import execute_sem_join
 from agent_memory.adapters.docetl.sem_map import execute_sem_map
+from agent_memory.adapters.docetl.sem_topk import execute_sem_topk
 from agent_memory.adapters.docetl.sources import execute_log, execute_materialized_view
 from agent_memory.adapters.docetl.window import (
     execute_count_window,
@@ -68,6 +75,10 @@ class DocetlAdapter:
             "sem_join_topk_method": self.config.sem_join_topk_method,
             "litellm_completion_kwargs": dict(self.config.litellm_completion_kwargs),
         }
+        if self.config.output_mode is not None:
+            settings["output_mode"] = self.config.output_mode
+        if self.config.embedding_model_list:
+            settings["embedding_model_list"] = list(self.config.embedding_model_list)
         payload = json.dumps(
             settings, sort_keys=True, separators=(",", ":"), default=str
         )
@@ -84,6 +95,12 @@ class DocetlAdapter:
             )
         return self._execute_traced(query, inputs, handler)
 
+    def export_pipeline(self, query: QueryExpr) -> dict[str, Any]:
+        """Export a query for the experimental named-input DocETL graph."""
+        from .graph_export import export_pipeline
+
+        return export_pipeline(query, self._context)
+
     def supported_ops(self) -> frozenset[str]:
         """Return the operators this adapter can currently execute."""
 
@@ -92,7 +109,6 @@ class DocetlAdapter:
 
     def _build_handlers(self) -> dict[str, Handler]:
         """Return the operator registry."""
-
 
         return {
             "log": lambda query, inputs: execute_log(inputs),
@@ -116,6 +132,9 @@ class DocetlAdapter:
             "sem_join": lambda query, inputs: execute_sem_join(
                 query, inputs, self.execute, self._context
             ),
+            "sem_topk": lambda query, inputs: execute_sem_topk(
+                query, inputs, self.execute, self._context
+            ),
             "select": self._relational(relational.execute_select),
             "limit": self._relational(relational.execute_limit),
             "alias": self._relational(relational.execute_alias),
@@ -135,7 +154,12 @@ class DocetlAdapter:
             "explode": self._relational(relational.execute_explode),
             "unnest": self._relational(relational.execute_unnest),
             "array_cat": self._relational(relational.execute_array_cat),
-            "agg": self._relational(relational.execute_agg),
+            "sem_groupby": lambda q, i: execute_groupby(q, i, self.execute, self._context),
+            "sem_agg": lambda q, i: execute_reduce(q, i, self.execute, self._context),
+            "agg": lambda q, i: relational.execute_agg(q, i, self.execute, self._context),
+            "aggregate_state": self._relational(execute_aggregate_state),
+            "aggregate_state_update": self._relational(execute_aggregate_state_update),
+            "aggregate_finalize": self._relational(execute_aggregate_finalize),
         }
 
     def _relational(self, run: Callable[..., Any]) -> Handler:

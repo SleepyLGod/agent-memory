@@ -26,6 +26,28 @@ import pandas as pd
 from agent_memory.adapters.docetl.reserved import reject_reserved
 
 
+class FrameRecords(list[dict[str, Any]]):
+    """In-memory records carrying the frame metadata needed by the AM boundary.
+
+    Frame metadata stays in memory. A prepared row-local plan can additionally
+    carry a declared position key through ordinary native list/dict operations.
+    """
+
+    def __init__(self, frame: pd.DataFrame, *, index_key: str | None = None) -> None:
+        clean = frame.astype(object).where(frame.notna(), None)
+        super().__init__(clean.to_dict("records") if len(frame.columns) else [{} for _ in frame.index])
+        self.frame = frame.copy()
+        if index_key is not None:
+            for record, label in zip(self, frame.index.tolist(), strict=True):
+                record[index_key] = label
+
+
+def bind_frames(runner: Any, frames: Mapping[str, pd.DataFrame]) -> None:
+    """Bind frame-backed records after native schema validation normalizes lists."""
+    for name, frame in frames.items():
+        runner._native.pipeline.datasets[name].path = FrameRecords(frame)
+
+
 def to_records(
     frame: pd.DataFrame, *, index_key: str, selected: Sequence[str] | None = None
 ) -> list[dict[str, Any]]:
@@ -109,7 +131,8 @@ def publish_rows(
 
 
 def source_positions(
-    source: pd.DataFrame, records: Sequence[Mapping[str, Any]], *, index_key: str
+    source: pd.DataFrame, records: Sequence[Mapping[str, Any]], *, index_key: str,
+    allow_repeated: bool = False,
 ) -> list[int]:
     """Verify the returned source positions, preserving the engine's record order."""
 
@@ -126,7 +149,7 @@ def source_positions(
         row = int(value)
         if not 0 <= row < len(source):
             raise KeyError(f"record {position} carries unknown source position {row}")
-        if row in seen:
+        if row in seen and not allow_repeated:
             raise ValueError(f"duplicate source position {row}")
         seen.add(row)
         positions.append(row)

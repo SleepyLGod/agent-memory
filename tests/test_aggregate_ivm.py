@@ -5,9 +5,10 @@ from __future__ import annotations
 from collections import Counter
 
 import pandas as pd
+import pytest
 
 import agent_memory as am
-from agent_memory.adapters import LotusAdapter
+from agent_memory.adapters import DocetlAdapter, LotusAdapter
 from agent_memory.policy.schema import output_columns
 
 
@@ -145,8 +146,11 @@ def test_grouped_incremental_result_matches_full_recomputation() -> None:
         )
 
 
-def test_parent_row_replacement_subtracts_old_values_without_full_recompute() -> None:
-    memory = _ReplacementAggregateMemory()
+@pytest.mark.parametrize("backend", [LotusAdapter, DocetlAdapter])
+def test_parent_row_replacement_subtracts_old_values_without_full_recompute(
+    backend: type[LotusAdapter] | type[DocetlAdapter],
+) -> None:
+    memory = _ReplacementAggregateMemory(adapter=backend())
 
     memory.add({"key": "a", "amount": 5})
     memory.add({"key": "b", "amount": 7})
@@ -177,13 +181,16 @@ def test_group_disappears_when_deterministic_parent_moves_its_only_row() -> None
     )
 
 
-def test_aggregate_snapshot_restore_preserves_hidden_state() -> None:
-    original = _GroupedAggregateMemory()
+@pytest.mark.parametrize("backend", [LotusAdapter, DocetlAdapter])
+def test_aggregate_snapshot_restore_preserves_hidden_state(
+    backend: type[LotusAdapter] | type[DocetlAdapter],
+) -> None:
+    original = _GroupedAggregateMemory(adapter=backend())
     original.add({"region": "north", "amount": 10})
     original.add({"region": "south", "amount": 5})
     snapshot = original._runtime.snapshot_state()
 
-    restored = _GroupedAggregateMemory()
+    restored = _GroupedAggregateMemory(adapter=backend())
     restored._runtime.restore_state(snapshot)
     original.add({"region": "north", "amount": 20})
     restored.add({"region": "north", "amount": 20})

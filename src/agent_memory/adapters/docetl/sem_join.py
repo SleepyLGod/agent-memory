@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pandas as pd
+from docetl.operations.map import MapOperation
 
 from agent_memory.adapters.docetl.dtypes import take_join_rows
 from agent_memory.adapters.docetl.prompt import (
@@ -33,6 +34,7 @@ RIGHT_ID_COLUMN = "right_id"
 ALLOWED_RIGHT_IDS = "allowed_right_ids"
 GROUP_POSITION_COLUMN = "group_position"
 SELECTED_COLUMN = "selected_right_ids"
+CANDIDATE_IDS_COLUMN = "candidate_right_ids"
 # Required by: `_cap_matches`, which shows the ranking call the row its candidates were matched to.
 ANCHOR_COLUMN = "left_row"
 
@@ -98,7 +100,10 @@ def execute_sem_join(
     matches = _verify_pairs(pairs, left, right, params, context) if pairs else []
     _write_pair_decisions(pairs, matches, left, right, params, context)
     if params.k is not None:
-        matches = _cap_matches(matches, left, right, params, context)
+        scope = compared_columns(params.instruction, params.scope(left.columns, right.columns))
+        config = build_topk_config(params.instruction, k=params.k, scope=scope)
+        matches = _cap_matches(matches, left, right, params.k, scope.left, scope.right,
+                               lambda records: context.run_operation("map", config, records))
     return _assemble(
         left,
         right,
@@ -194,25 +199,28 @@ def _candidate_pairs(
         ]
 
     if exact_keys:
-        missing = sorted(
-            set(exact_keys).difference(left.columns).union(
-                set(exact_keys).difference(right.columns)
-            )
-        )
-        if missing:
-            raise ValueError(f"sem_join on columns not found on both sides: {missing}")
-        right_by_key: dict[tuple[Any, ...], list[int]] = defaultdict(list)
-        for right_id in right.index:
-            right_by_key[_key(right, right_id, exact_keys)].append(right_id)
-        return [
-            (left_id, right_id)
-            for left_id in left.index
-            for right_id in right_by_key.get(_key(left, left_id, exact_keys), ())
-        ]
+        return exact_join_pairs(left, right, exact_keys)
 
     # Reason: without `on` every pair is a candidate. One call each, which is why `on` exists.
     return [
         (left_id, right_id) for left_id in left.index for right_id in right.index
+    ]
+
+
+def exact_join_pairs(
+    left: pd.DataFrame, right: pd.DataFrame, keys: Sequence[str]
+) -> list[Pair]:
+    """Enumerate candidate positions whose complete key matches, in source order."""
+    missing = sorted(
+        set(keys).difference(left.columns).union(set(keys).difference(right.columns))
+    )
+    if missing:
+        raise ValueError(f"sem_join on columns not found on both sides: {missing}")
+    right_by_key: dict[tuple[Any, ...], list[int]] = defaultdict(list)
+    for j in right.index:
+        right_by_key[_key(right, j, keys)].append(j)
+    return [
+        (i, j) for i in left.index for j in right_by_key.get(_key(left, i, keys), ())
     ]
 
 
@@ -241,6 +249,23 @@ def _pair_text(
     return "\n".join(f"{column}: {frame.at[row_id, column]}" for column in columns)
 
 
+def left_verdict_records(
+    left: pd.DataFrame, columns: Sequence[str], pairs: Sequence[Pair]
+) -> list[dict]:
+    """Pack left slots with exactly the eligible right positions for native blocking."""
+    allowed: dict[int, list[int]] = defaultdict(list)
+    for i, j in pairs:
+        allowed[i].append(j)
+    return [
+        {
+            LEFT_ID_COLUMN: i,
+            ALLOWED_RIGHT_IDS: "".join(f"|{j}|" for j in js),
+            **_slots(left, i, "left", columns),
+        }
+        for i, js in allowed.items()
+    ]
+
+
 def _verify_pairs(
     pairs: Sequence[Pair],
     left: pd.DataFrame,
@@ -259,19 +284,7 @@ def _verify_pairs(
     scope = compared_columns(
         params.instruction, params.scope(left.columns, right.columns)
     )
-    allowed: dict[int, list[int]] = defaultdict(list)
-    for left_id, right_id in pairs:
-        allowed[left_id].append(right_id)
-
-    left_records = [
-        {
-            LEFT_ID_COLUMN: left_id,
-            # Reason: padded on both sides, so id 1 is not read out of the 11 in a longer id.
-            ALLOWED_RIGHT_IDS: "".join(f"|{right_id}|" for right_id in right_ids),
-            **_slots(left, left_id, "left", scope.left),
-        }
-        for left_id, right_ids in allowed.items()
-    ]
+    left_records = left_verdict_records(left, scope.left, pairs)
     right_records = [
         {RIGHT_ID_COLUMN: right_id, **_slots(right, right_id, "right", scope.right)}
         for right_id in dict.fromkeys(right_id for _, right_id in pairs)
@@ -327,8 +340,10 @@ def _cap_matches(
     matches: Sequence[Match],
     left: pd.DataFrame,
     right: pd.DataFrame,
-    params: JoinParams,
-    context: DocetlExecutionContext,
+    k: int,
+    left_cols: Sequence[str],
+    right_cols: Sequence[str],
+    rank: Callable[[list[dict]], list[dict]],
 ) -> list[Match]:
     """Keep at most `k` matches per left row, ranking with a listwise call when it overflows.
 
@@ -336,78 +351,101 @@ def _cap_matches(
     row, which is what `planner/rules.py::rule-join-map` depends on.
     """
 
-    k = params.k
-    if k is None:  # unreachable from `execute_sem_join`; total, so a second caller cannot crash here
-        return list(matches)
+    records = join_rank_inputs(matches, left, right, k, left_cols, right_cols)
+    return restore_join_ranking(matches, _rank_join_records(records, k, rank), k)
 
+
+def _matches_by_left(matches: Sequence[Match]) -> dict[int, list[Match]]:
     by_left: dict[int, list[Match]] = {}
-    order: list[int] = []
     for match in matches:
-        left_id = match.left_id
-        if left_id not in by_left:
-            by_left[left_id] = []
-            order.append(left_id)
-        by_left[left_id].append(match)
+        by_left.setdefault(match.left_id, []).append(match)
+    return by_left
 
-    if all(len(by_left[left_id]) <= k for left_id in order):
-        # Reason: `k` is a cap, not a request for an opinion, so nothing within it is re-ranked.
-        return list(matches)
 
-    overflowing = [left_id for left_id in order if len(by_left[left_id]) > k]
-    scope = compared_columns(
-        params.instruction, params.scope(left.columns, right.columns)
-    )
-    candidates_by_left = {
-        left_id: [match.right_id for match in by_left[left_id]] for left_id in overflowing
-    }
-    topk_config = build_topk_config(params.instruction, k=k, scope=scope)
+def join_rank_inputs(
+    matches: Sequence[Match], left: pd.DataFrame, right: pd.DataFrame,
+    k: int, left_cols: Sequence[str], right_cols: Sequence[str],
+) -> list[dict]:
+    """Pack only overflowing anchors; original tables and matches remain separate."""
+    overflowing = [(i, pairs) for i, pairs in _matches_by_left(matches).items() if len(pairs) > k]
+    return [
+        {
+            GROUP_POSITION_COLUMN: position,
+            LEFT_ID_COLUMN: left_id,
+            CANDIDATE_IDS_COLUMN: [pair.right_id for pair in pairs],
+            ANCHOR_COLUMN: _pair_text(left, left_id, left_cols),
+            "candidates": "\n".join(
+                f"{pair.right_id}: {_pair_text(right, pair.right_id, right_cols)}" for pair in pairs
+            ),
+        }
+        for position, (left_id, pairs) in enumerate(overflowing)
+    ]
 
-    selected: dict[int, list[int]] = {}
+
+def _rank_join_records(
+    records: list[dict], k: int, rank: Callable[[list[dict]], list[dict]],
+) -> list[dict]:
+    """Use the native Map, retrying only anchors without a usable selection."""
+
+    completed: dict[int, dict] = {}
     last_error: Exception | None = None
     # Reason: a malformed ranking answer is retried; only unanswered anchors are re-asked, so a retry
     #   cannot re-rank or contradict an answer already given.
     for _attempt in range(_TOPK_RETRIES + 1):
-        pending = [left_id for left_id in overflowing if left_id not in selected]
+        pending = [i for i in range(len(records)) if i not in completed]
         if not pending:
             break
-        records = [
-            {
-                GROUP_POSITION_COLUMN: position,
-                # Reason: the ranking question is "which of these best matches this row", so the record
-                #   carries both sides; candidates alone leave the model ordering against nothing.
-                ANCHOR_COLUMN: _pair_text(left, left_id, scope.left),
-                "candidates": "\n".join(
-                    f"{right_id}: {_pair_text(right, right_id, scope.right)}"
-                    for right_id in candidates_by_left[left_id]
-                ),
-            }
-            for position, left_id in enumerate(pending)
-        ]
-        mapped = context.run_operation("map", topk_config, records)
+        mapped = rank([
+            {**records[i], GROUP_POSITION_COLUMN: position}
+            for position, i in enumerate(pending)
+        ])
         answers = {int(record[GROUP_POSITION_COLUMN]): record for record in mapped}
-        for position, left_id in enumerate(pending):
+        if len(answers) != len(mapped) or not answers.keys() <= set(range(len(pending))):
+            raise ValueError("sem_join k returned duplicate or unknown ranking identities")
+        for position, i in enumerate(pending):
             try:
-                selected[left_id] = _selection(
+                chosen = _selection(
                     answers.get(position),
-                    candidates_by_left[left_id],
-                    left_id=left_id,
+                    records[i][CANDIDATE_IDS_COLUMN],
+                    left_id=records[i][LEFT_ID_COLUMN],
                     k=k,
                 )
+                completed[i] = {
+                    **records[i], **answers[position],
+                    GROUP_POSITION_COLUMN: records[i][GROUP_POSITION_COLUMN],
+                    SELECTED_COLUMN: [str(j) for j in chosen],
+                }
             except (ValueError, RuntimeError) as error:
                 last_error = error
 
-    missing = [left_id for left_id in overflowing if left_id not in selected]
+    missing = [i for i in range(len(records)) if i not in completed]
     if missing:
         if last_error is not None:
             # Reason: surface the defect that recurred, not a count of unanswered anchors.
             raise last_error
         raise RuntimeError(
             "sem_join k selection lost a left row's ranking: "
-            f"missing {len(missing)} of {len(overflowing)} (first: {missing[0]})"
+            f"missing {len(missing)} of {len(records)} (first: {missing[0]})"
         )
+    return [completed[i] for i in range(len(records))]
+
+
+def restore_join_ranking(matches: Sequence[Match], answers: list[dict], k: int) -> list[Match]:
+    """Validate selections against original pairs, then restore bypassed anchors."""
+    by_left = _matches_by_left(matches)
+    overflowing = [i for i, pairs in by_left.items() if len(pairs) > k]
+    indexed = {answer[GROUP_POSITION_COLUMN]: answer for answer in answers}
+    if len(indexed) != len(answers) or set(indexed) != set(range(len(overflowing))):
+        raise ValueError("sem_join k returned missing, duplicate or unknown ranking identities")
+    selected = {
+        left_id: _selection(indexed[position], [p.right_id for p in by_left[left_id]], left_id=left_id, k=k)
+        for position, left_id in enumerate(overflowing)
+    }
+    if not overflowing:
+        return list(matches)
 
     capped: list[Match] = []
-    for left_id in order:
+    for left_id in by_left:
         kept_ids = selected.get(left_id)
         if kept_ids is None:
             capped.extend(by_left[left_id])
@@ -415,6 +453,21 @@ def _cap_matches(
         by_right = {match.right_id: match for match in by_left[left_id]}
         capped.extend(by_right[right_id] for right_id in kept_ids)
     return capped
+
+
+class JoinRankingMap(MapOperation):
+    """Expose ranking as a Map while retaining the existing selection retry contract."""
+
+    def execute(self, input_data: list[dict]) -> tuple[list[dict], float]:
+        cost = 0.0
+
+        def rank(records: list[dict]) -> list[dict]:
+            nonlocal cost
+            rows, spent = super(JoinRankingMap, self).execute(records)
+            cost += spent
+            return rows
+
+        return _rank_join_records(input_data, self.config["am_join_k"], rank), cost
 
 
 def _selection(
@@ -435,8 +488,11 @@ def _selection(
             "sem_join k selection lost a left row's ranking: "
             f"no answer for left row {left_id}"
         )
+    values = record.get(SELECTED_COLUMN)
+    if not isinstance(values, list):
+        raise ValueError(f"sem_join k expected a list in {SELECTED_COLUMN} for left row {left_id}")
     chosen: list[int] = []
-    for value in record.get(SELECTED_COLUMN) or ():
+    for value in values:
         try:
             right_id = int(str(value))
         except (TypeError, ValueError) as error:

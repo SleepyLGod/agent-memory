@@ -18,6 +18,24 @@ dependencies = [
     "python-dotenv>=1.2.2",
 ]
 
+[project.entry-points."docetl.operation"]
+am_rows = "agent_memory.adapters.docetl.graph_rows:GraphRows"
+am_map = "agent_memory.adapters.docetl.strict_map:StrictMap"
+am_resolve = "agent_memory.adapters.docetl.strict_resolve:StrictResolve"
+am_join_rank = "agent_memory.adapters.docetl.sem_join:JoinRankingMap"
+am_parallel_map = "agent_memory.adapters.docetl.candidate_operations:StrictParallelMap"
+am_extract = "agent_memory.adapters.docetl.candidate_operations:StrictExtract"
+am_code_map = "agent_memory.adapters.docetl.strict_code:StrictCodeMap"
+am_code_reduce = "agent_memory.adapters.docetl.strict_code:StrictCodeReduce"
+am_code_filter = "agent_memory.adapters.docetl.strict_code:StrictCodeFilter"
+am_transform = "agent_memory.adapters.docetl.candidate_operations:CandidateTransform"
+am_split = "agent_memory.adapters.docetl.chunks:CheckedSplit"
+am_chunk_sample = "agent_memory.adapters.docetl.chunks:ChunkSample"
+am_chunk_topk = "agent_memory.adapters.docetl.chunks:ChunkTopK"
+am_filter = "agent_memory.adapters.docetl.graph_predicates:GraphFilter"
+am_topk = "agent_memory.adapters.docetl.strict_topk:StrictTopK"
+am_equijoin = "agent_memory.adapters.docetl.graph_predicates:GraphEquijoin"
+
 [project.optional-dependencies]
 named-graph = ["am-docetl-runner==0.1.2"]
 benchmarks = [

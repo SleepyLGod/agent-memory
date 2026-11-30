@@ -111,15 +111,11 @@ class Memory:
         refresh: CountRefresh | None = None,
     ) -> None:
         from .runtime import MemoryRuntime
+        from .compilation import compile_policy
 
-        policy = (
-            self.__class__.differentiate_policy()
-            if storage is None
-            else PolicyDifferentiator().differentiate(
-                self.__class__.spec(),
-                statements=storage.statements,
-            )
-        )
+        policy = compile_policy(self.__class__, storage)
+        if adapter is not None and hasattr(adapter, "validate_policy"):
+            adapter.validate_policy(policy)
         self._runtime = MemoryRuntime(
             policy,
             adapter=adapter,

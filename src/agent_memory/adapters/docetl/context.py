@@ -69,6 +69,9 @@ class DocetlExecutionConfig:
     )
     # off by default, matching the LOTUS adapter
     enable_cache: bool = False
+    # Optional native protocol/resources; omitted settings preserve existing execution.
+    output_mode: str | None = None
+    embedding_model_list: Sequence[dict[str, Any]] = field(default_factory=tuple)
 
     # --- operation-scoped defaults: merged into every op spec by `with_op_defaults`.
     # Reason: a failing row fails the run instead of disappearing.
@@ -93,6 +96,8 @@ class DocetlExecutionConfig:
 
         if self.max_threads < 1:
             raise ValueError("max_threads must be positive")
+        if self.output_mode not in {None, "tools", "structured_output"}:
+            raise ValueError("output_mode must be tools or structured_output")
         if self.semantic_trace_snapshot_mode not in {"compact", "full"}:
             raise ValueError(
                 "semantic_trace_snapshot_mode must be 'compact' or 'full'"
@@ -120,6 +125,12 @@ class DocetlExecutionConfig:
             config["default_lm_api_base"] = self.lm_api_base
         if not self.enable_cache:
             config["bypass_cache"] = True
+        if self.embedding_model_list:
+            from am_docetl_runner.embeddings import EmbeddingResources
+
+            config["embedding_model_list"] = EmbeddingResources(
+                list(self.embedding_model_list)
+            ).deployments
         return config
 
 
@@ -144,6 +155,12 @@ class DocetlExecutionContext:
             from docetl.runner import DSLRunner
 
             self._handle = DSLRunner(self.config.runner_config(self.model))
+            if self.config.output_mode is not None or self.config.embedding_model_list:
+                from am_docetl_runner.embeddings import configure_embeddings
+                from am_docetl_runner.outputs import configure_execution_api
+
+                configure_execution_api(self._handle.api)
+                configure_embeddings(self._handle.api)
         return self._handle
 
     def build_operation(self, op_type: str) -> Any:
@@ -177,6 +194,13 @@ class DocetlExecutionContext:
                 "litellm_completion_kwargs",
                 dict(self.config.litellm_completion_kwargs),
             )
+        if self.config.output_mode is not None and "type" in merged:
+            from copy import deepcopy
+
+            from am_docetl_runner.outputs import inherit_mode
+
+            merged = deepcopy(merged)
+            inherit_mode(merged, self.config.output_mode)
         return merged
 
     def _operation(

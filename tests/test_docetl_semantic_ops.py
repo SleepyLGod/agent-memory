@@ -23,7 +23,7 @@ from agent_memory.adapters.docetl.context import (
 )
 from agent_memory.adapters.docetl.reserved import INDEX_KEY, KEEP_KEY, RESERVED_NAMES, ROWS_KEY
 from agent_memory.adapters.docetl.sem_filter import build_filter_config
-from agent_memory.adapters.docetl.sem_flat_map import _expand, build_flat_map_config
+from agent_memory.adapters.docetl.sem_flat_map import build_flat_map_config
 from agent_memory.adapters.docetl.sem_map import build_map_config
 from agent_memory.adapters.docetl.strict import strict_equijoin, strict_filter
 from agent_memory.policy.logical import ColumnSpec, QueryExpr
@@ -169,11 +169,9 @@ def test_flat_map_preserves_distinct_public_field_names() -> None:
         inputs=(QueryExpr(op="log"),),
         params={"instruction": "Read {message}", "output_cols": tuple(ColumnSpec(n) for n in names)},
     )
-    with canned_model(map_rows=({"f0": "F-42", "f1": "B", "f2": "C", "f3": "D"},)) as endpoint:
+    with canned_model(map_rows=(dict(zip(names, ("F-42", "B", "C", "D"), strict=True)),)) as endpoint:
         result = _adapter(endpoint).execute(query, {"log": frame})
-    sent = json.dumps(endpoint.requests, ensure_ascii=False)
-    for index, name in enumerate(names):
-        assert f"- f{index}: {name}" in sent
+    assert json.dumps(list(names)) in endpoint.requests[0]["messages"][-1]["content"]
     assert result.loc[9, list(names)].tolist() == ["F-42", "B", "C", "D"]
 
 
@@ -198,13 +196,21 @@ def test_a_column_whose_name_carries_a_colon_reaches_the_prompt(
     assert list(result.index) == [7]
 
 
-@pytest.mark.parametrize("payload", [{}, {ROWS_KEY: None}, {ROWS_KEY: [{}]}, {ROWS_KEY: ["x"]}])
-def test_a_malformed_flat_map_result_is_not_an_empty_answer(payload: dict) -> None:
-    with pytest.raises((KeyError, ValueError)):
-        _expand(
-            pd.DataFrame({"note": ["x"]}), [{INDEX_KEY: 0, **payload}],
-            index_key=INDEX_KEY, rows_column=ROWS_KEY, fields={"FactID": "f0"}, ordinal_col=None,
-        )
+@pytest.mark.parametrize(("payload", "error"), [
+    ("{", "invalid JSON"), ('{"rows":[{}]}', "missing required keys"),
+    ('{"rows":["x"]}', "not an object"), ('{"rows":null}', "not an array"),
+])
+def test_a_malformed_flat_map_result_is_not_an_empty_answer(payload: str, error: str) -> None:
+    with canned_model(map_answers={ROWS_KEY: payload}) as endpoint:
+        with pytest.raises(ValueError, match=error):
+            _adapter(endpoint).execute(_flat_map_query(), {"log": pd.DataFrame({"message": ["x"]})})
+
+
+@pytest.mark.parametrize("values", [[0, None, "007", "null"], [2**53 + 1, None], [False, 1.5]])
+def test_flat_map_preserves_json_scalar_types(values: list) -> None:
+    with canned_model(map_rows=[{"entry": v} for v in values]) as endpoint:
+        output = _adapter(endpoint).execute(_flat_map_query(), {"log": pd.DataFrame({"message": ["x"]})})
+    assert [(type(v), v) for v in output["entry"]] == [(type(v), v) for v in values]
 
 
 def test_a_duplicate_rejected_filter_decision_is_not_an_answer_for_another_row() -> None:
@@ -390,7 +396,7 @@ def test_only_selected_values_reach_the_model(
 
 
 def test_docetl_accepts_the_generated_map_and_flat_map_configs() -> None:
-    """A scalar schema and a `list[{...}]` schema both survive DocETL's own validation."""
+    """Both configurations survive DocETL's own validation."""
 
     context = _context()
     factory = context.build_operation("map")
@@ -659,9 +665,8 @@ def test_no_injected_column_escapes(
     assert list(output.columns) == list(expected), list(output.columns)
 
 
-def test_the_flat_map_asks_for_a_list_of_objects() -> None:
-    """The schema string and the expansion are one mechanism, so pin the shape that makes them agree."""
+def test_flat_map_transports_rows_as_json_text() -> None:
 
     config = build_flat_map_config(_flat_map_query(), columns=("message",), rows_column=ROWS_KEY)
 
-    assert config["output"]["schema"][ROWS_KEY] == "list[{entry: string}]"
+    assert config["output"]["schema"][ROWS_KEY] == "string"

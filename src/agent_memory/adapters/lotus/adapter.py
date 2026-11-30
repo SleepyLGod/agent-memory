@@ -13,7 +13,7 @@ from agent_memory.adapters.lotus.context import (
     LotusExecutionConfig,
     LotusExecutionContext,
 )
-from agent_memory.adapters.lotus.algebraic_aggregates import (
+from agent_memory.adapters.algebraic_aggregates import (
     execute_aggregate_finalize,
     execute_aggregate_state,
     execute_aggregate_state_update,

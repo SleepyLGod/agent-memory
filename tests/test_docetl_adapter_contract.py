@@ -38,14 +38,19 @@ def test_fingerprint_is_stable_and_backend_distinct() -> None:
     am.sum(column="v", output_col="total"),
     am.avg(column="v", output_col="mean"),
 ])
-def test_unsupported_numeric_aggregate_is_independent_of_input(
+def test_numeric_aggregate_on_empty_and_populated_inputs(
     grouped: bool, rows: list[int], spec: AlgebraicAggregateSpec
 ) -> None:
     log = am.Log({"g": "group", "v": "amount"})
     query = (log.group_by("g") if grouped else log).agg(spec)
     frame = pd.DataFrame({"g": ["x"] * len(rows), "v": rows})
-    with pytest.raises(NotImplementedError, match=type(spec).__name__):
-        DocetlAdapter().execute(query.expr, {"log": frame})
+    result = DocetlAdapter().execute(query.expr, {"log": frame})
+    assert list(result.columns) == (["g"] if grouped else []) + [spec.output_col]
+    value = len(rows) if spec.output_col == "n" else (7 if rows else None)
+    expected = {spec.output_col: value}
+    if grouped:
+        expected["g"] = "x"
+    assert result.to_dict("records") == ([] if grouped and not rows else [expected])
 
 
 def test_supported_grouped_min_still_handles_empty_and_populated_frames() -> None:

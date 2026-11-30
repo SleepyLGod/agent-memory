@@ -10,8 +10,8 @@ from collections.abc import Iterable
 INDEX_KEY = "__index__"
 
 # Required by: `sem_filter.py::build_filter_config` and `sem_flat_map.py::build_flat_map_config`. In the
-#   prompt these are the fields the model fills: `keep_row` is the boolean verdict, `output_rows` the list
-#   of rows that input row produces.
+#   prompt these are the fields the model fills: `keep_row` is the boolean verdict, `output_rows` is
+#   JSON text carrying the rows produced for one input.
 KEEP_KEY = "keep_row"
 ROWS_KEY = "output_rows"
 

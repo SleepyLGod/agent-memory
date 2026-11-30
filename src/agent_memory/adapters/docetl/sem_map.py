@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+import json
 from typing import TYPE_CHECKING, Any
 
 from agent_memory.adapters.docetl.columns import (
@@ -22,6 +23,8 @@ from agent_memory.adapters.docetl.specs import op_config
 from agent_memory.policy.logical import QueryExpr
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from agent_memory.adapters.docetl.context import DocetlExecutionContext
 
 
@@ -42,6 +45,13 @@ def build_map_config(
         columns=columns,
         outputs=[column.name for column in declared],
     )
+    prompt += "\n\n" + _verbatim(
+        "Put the task result in the declared output fields "
+        f"{json.dumps([column.name for column in declared], ensure_ascii=False)}. "
+        "Task instructions about plain text, JSON, or other formatting apply to the field values, "
+        "not to the enclosing response format. Submit those fields using the required response schema.",
+        before_a_brace=False,
+    )
     if describe is None:
         describe = len(declared) > 1
     if describe:
@@ -60,7 +70,13 @@ def execute_sem_map(
 ) -> Any:
     """Run one `sem_map` on DocETL's `map` operation."""
 
-    source = execute(query.inputs[0], inputs)
+    return map_frame(query, execute(query.inputs[0], inputs), context)
+
+
+def map_frame(
+    query: QueryExpr, source: pd.DataFrame, context: DocetlExecutionContext
+) -> pd.DataFrame:
+    """Apply a map to an evaluated input, restoring each answer to its source row."""
     index_key = INDEX_KEY
     columns = selected_inputs(query, source.columns)
     mapped = context.run_operation(
@@ -68,10 +84,12 @@ def execute_sem_map(
         build_map_config(query, columns=columns),
         to_records(source, index_key=index_key, selected=columns),
     )
-    require_one_record_per_row(source, mapped, op="sem_map", index_key=index_key)
-    return from_records(
-        mapped,
-        index_key=index_key,
-        source=source,
-        written=(column.name for column in declared_outputs(query)),
-    )
+    return restore_map(source, mapped, (column.name for column in declared_outputs(query)))
+
+
+def restore_map(
+    source: pd.DataFrame, mapped: Sequence[dict[str, Any]], written: Iterable[str]
+) -> pd.DataFrame:
+    """Validate Map's one-answer-per-row contract and publish only declared writes."""
+    require_one_record_per_row(source, mapped, op="sem_map", index_key=INDEX_KEY)
+    return from_records(mapped, index_key=INDEX_KEY, source=source, written=written)

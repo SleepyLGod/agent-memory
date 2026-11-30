@@ -7,7 +7,7 @@ so a change to one is visible from the other.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 
 from agent_memory.policy.logical import ColumnSpec, QueryExpr
 
@@ -57,15 +57,6 @@ def scalar_schema(columns: Sequence[ColumnSpec]) -> dict[str, str]:
     """Return a DocETL `output.schema` for a row-local operator, one field per declared column."""
 
     return {column.name: SCALAR_TYPE for column in columns}
-
-
-def rows_type(names: Iterable[str]) -> str:
-    """Return the DocETL type of a list of emitted rows, which is how a 1:1 `map` produces 0..n rows."""
-
-    # `docetl.operations.utils.validation::convert_val` parses `list[{a: string}]` into an array
-    #   whose items are objects with those properties, and validates them recursively.
-    fields = ", ".join(f"{name}: {SCALAR_TYPE}" for name in names)
-    return f"list[{{{fields}}}]"
 
 
 def describe_outputs(columns: Sequence[ColumnSpec]) -> str:

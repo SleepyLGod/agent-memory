@@ -16,6 +16,7 @@ import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
 
+import agent_memory as am
 from agent_memory.adapters import DocetlAdapter, LotusAdapter
 from agent_memory.policy.aggregates import ArrayAggregateSpec
 from agent_memory.policy.expressions import ColumnExpr
@@ -571,6 +572,62 @@ def test_sem_filter_agrees_against_the_real_model() -> None:
 # ---------------------------------------------------------------- coverage
 
 
+def test_grouping_and_reduction_agree_on_fixed_decisions() -> None:
+    source = pd.DataFrame({"note": ["alpha", "beta", "alpha"]})
+    group = QueryExpr("sem_groupby", (QueryExpr("log"),), {
+        "input_cols": ("note",), "instruction": "Compare {note}",
+    })
+    reduce = QueryExpr("sem_agg", (group,), {
+        "input_cols": ("note",), "output_cols": (ColumnSpec("summary"),),
+        "instruction": "Summarize the notes",
+    })
+    with canned_model("Compare", map_answers={"verdict": True, "summary": "combined"},
+                      answer_markers={"Compare": "verdict", "Summarize": "summary"}) as endpoint:
+        adapters = build_adapters(endpoint.base_url)
+        for query in (group, reduce):
+            case = ParityCase(name=query.op, query=query, inputs={"log": source},
+                              comparison="exact", needs_model=True)
+            answers = _run(adapters, case)
+            _assert_agreement(case, answers)
+            if query.op == "sem_agg":
+                assert answers[0]["summary"].tolist() == ["combined"]
+
+
+def test_sem_topk_single_candidate_agrees() -> None:
+    source = _frame().iloc[:1]
+    query = QueryExpr("sem_topk", (QueryExpr("log"),), {"instruction": "Most relevant", "k": 1})
+    with canned_model() as endpoint:
+        lotus, docetl = build_adapters(endpoint.base_url)
+        # LOTUS renumbers the ranked frame; DocETL keeps the source index.
+        assert_frame_equal(lotus.execute(query, {"log": source}), source.reset_index(drop=True))
+        assert_frame_equal(docetl.execute(query, {"log": source}), source)
+
+
+@pytest.mark.parametrize("backend", [LotusAdapter, DocetlAdapter])
+def test_sum_full_and_incremental_use_the_same_public_query(
+    backend: type[LotusAdapter] | type[DocetlAdapter],
+) -> None:
+    class Totals(am.Memory):
+        log = am.Log({"amount": "Numeric amount."})
+        totals = log.sum(column="amount", output_col="total")
+
+    adapter = backend()
+    memory = Totals(adapter=adapter)
+    query = Totals.spec().views["totals"].query
+    plan = Totals.differentiate_policy()
+    final = plan.nodes[plan.view_outputs["totals"]]
+    state = plan.nodes[final.input_node_ids[0]]
+    for values in ([2], [2, 3]):
+        frame = pd.DataFrame({"amount": values})
+        full = adapter.execute(query, {"log": frame})
+        rebuilt = adapter.execute(state.query, {state.input_node_ids[0]: frame})
+        projected = adapter.execute(final.query, {state.node_id: rebuilt})
+        memory.add({"amount": values[-1]})
+        assert full.to_dict("records") == [{"total": sum(values)}]
+        assert_frame_equal(projected, full)
+        assert_frame_equal(memory._runtime._state["totals"], full)
+
+
 def test_every_supported_op_has_a_parity_case() -> None:
     """No operator can be implemented and never compared.
 
@@ -584,6 +641,13 @@ def test_every_supported_op_has_a_parity_case() -> None:
         "sem_map",
         "sem_flat_map",
         "sem_join",
+        "sem_groupby",
+        "sem_agg",
+        "sem_topk",
+        # Full state, incremental updates, and projection are exercised above.
+        "aggregate_state",
+        "aggregate_state_update",
+        "aggregate_finalize",
     }
     excused = {
         # the window pair is only legal inside a process_window body, and is covered there

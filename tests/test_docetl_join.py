@@ -34,6 +34,7 @@ from agent_memory.adapters.docetl.sem_join import (
     RIGHT_ID_COLUMN,
     SELECTED_COLUMN,
     _assemble,
+    _selection,
     build_verdict_config,
 )
 from agent_memory.adapters.docetl.strict import strict_equijoin
@@ -559,6 +560,39 @@ def test_an_empty_ranking_answer_leaves_the_left_row_unmatched() -> None:
 
     assert list(result.columns) == ["note:left", "note:right"]
     assert result.empty
+    assert sum(SELECTED_COLUMN in json.dumps(body) for body in running.requests) == 1
+
+
+@pytest.mark.parametrize("record", [{}, {SELECTED_COLUMN: None}, {SELECTED_COLUMN: "12"}])
+def test_ranking_requires_an_explicit_list(record: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match=rf"{SELECTED_COLUMN}.*left row 7"):
+        _selection(record, [1, 2], left_id=7, k=2)
+
+
+def test_only_the_left_row_with_a_malformed_ranking_is_retried() -> None:
+    beta_answers = iter([["9"], ["1"]])
+
+    def rank(raw: str) -> list[str]:
+        return next(beta_answers) if "beta left" in raw else ["0"]
+
+    with canned_model("", map_answers={SELECTED_COLUMN: rank}) as running:
+        result = _adapter(running).execute(_join_query(k=1), {"left": LEFT, "right": RIGHT})
+
+    rankings = [json.dumps(body) for body in running.requests if SELECTED_COLUMN in json.dumps(body)]
+    assert sum("alpha left" in body for body in rankings) == 1
+    assert sum("beta left" in body for body in rankings) == 2
+    assert sorted(zip(result["note:left"], result["note:right"], strict=True)) == [
+        ("alpha left", "alpha right"),
+        ("beta left", "beta right"),
+    ]
+
+
+@pytest.mark.parametrize("answer", ["0", None])
+def test_persistently_bad_ranking_fails(answer: str | None) -> None:
+    with canned_model("", map_answers={SELECTED_COLUMN: answer}) as running:
+        # Native Map drops the invalid answer; a missing row is not an empty selection.
+        with pytest.raises(RuntimeError, match="no answer for left row 0"):
+            _adapter(running).execute(_join_query(k=1), {"left": LEFT.iloc[:1], "right": RIGHT})
 
 
 def test_k_keeps_at_most_k_matches_per_left_row() -> None:

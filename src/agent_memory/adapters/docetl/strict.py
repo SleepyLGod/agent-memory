@@ -14,14 +14,13 @@ thread pool, the join assembly — and the pair set, `how`, `k` and the publishe
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 
 # The one field `EquijoinOperation` asks the model for (`equijoin.py:169`).
 MATCH_KEY = "is_match"
 
 
-def strict_filter(*, index_key: str) -> Callable[..., Any]:
+def strict_filter(*, index_key: str) -> type[Any]:
     """Return DocETL's `filter` with one addition: a row without a boolean answer fails the run.
 
     Flow:
@@ -96,7 +95,7 @@ def strict_filter(*, index_key: str) -> Callable[..., Any]:
     return StrictFilter
 
 
-def strict_equijoin(*, left_id_key: str, right_id_key: str) -> Callable[..., Any]:
+def strict_equijoin(*, left_id_key: str, right_id_key: str) -> type[Any]:
     """Return DocETL's `equijoin` with one addition: a pair without a boolean answer fails the run.
 
     Flow of `compare_pair`, the one method it replaces:

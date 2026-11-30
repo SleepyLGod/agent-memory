@@ -15,7 +15,7 @@ import pandas as pd
 from agent_memory.api import Message, MessageInput
 from agent_memory.planner.differential_policy import DifferentiatedPolicy
 from agent_memory.planner.retrieval import RetrievalPlan
-from agent_memory.policy.logical import MemoryView, QueryExpr, UserQuery
+from agent_memory.policy.logical import MemoryView, QueryExpr
 from agent_memory.policy.retrieval import RetrievalResult
 from agent_memory.policy.relation import (
     LOG_ADDED_AT_COLUMN,
@@ -23,7 +23,13 @@ from agent_memory.policy.relation import (
     LOG_ROW_ID_COLUMN,
     LOG_SYSTEM_COLUMNS,
 )
-from agent_memory.policy.schema import output_columns
+from agent_memory.runtime.queries import (
+    _bind_user_query_value,
+    bind_materialized_columns,
+    bind_user_query,
+    over_update_query,
+    query_output_columns,
+)
 from agent_memory.runtime.window import WINDOW_SOURCE_INPUT, completed_count_windows
 from agent_memory.storage.connector import (
     StorageCommit,
@@ -648,12 +654,7 @@ class PolicyExecutor:
     def query_output_columns(self, query: QueryExpr) -> list[str]:
         """Infer output columns, resolving public materialized-view leaves."""
 
-        if query.op == "materialized_view" and "columns" not in query.params:
-            name = str(query.params["name"])
-            if name not in self.spec.views:
-                raise KeyError(f"Unknown materialized view {name!r}")
-            return self.query_output_columns(self.spec.views[name].query)
-        return list(output_columns(self._bind_materialized_columns(query)))
+        return query_output_columns(query, self.spec)
 
     def _execute_deterministic(
         self,
@@ -835,33 +836,8 @@ class PolicyExecutor:
         node = self.policy.nodes[node_id]
         parent_id = node.input_node_ids[0]
         changed_name = f"{parent_id}__inserted"
-        over_query = node.query.inputs[0]
-        changed_over = QueryExpr(
-            op="over",
-            inputs=(
-                QueryExpr(
-                    op="materialized_view",
-                    params={
-                        "name": changed_name,
-                        "columns": self.policy.nodes[parent_id].output_columns,
-                    },
-                ),
-            ),
-            params={
-                **over_query.params,
-                "frame_source": QueryExpr(
-                    op="materialized_view",
-                    params={
-                        "name": parent_id,
-                        "columns": self.policy.nodes[parent_id].output_columns,
-                    },
-                ),
-            },
-        )
-        changed_query = QueryExpr(
-            op=node.query.op,
-            inputs=(changed_over,),
-            params=node.query.params,
+        changed_query = over_update_query(
+            node, parent_id, self.policy.nodes[parent_id].output_columns
         )
         changed_output = self.adapter.execute(
             changed_query,
@@ -929,41 +905,13 @@ class PolicyExecutor:
         return {column: row.get(column) for column in self.source_columns}
 
     def _bind_user_query(self, query: QueryExpr, text: str) -> QueryExpr:
-        return QueryExpr(
-            op=query.op,
-            inputs=tuple(self._bind_user_query(item, text) for item in query.inputs),
-            params={
-                key: self._bind_user_query_value(value, text)
-                for key, value in query.params.items()
-            },
-        )
+        return bind_user_query(query, text)
 
     def _bind_user_query_value(self, value: Any, text: str) -> Any:
-        if isinstance(value, UserQuery):
-            return text
-        if isinstance(value, Mapping):
-            return {
-                key: self._bind_user_query_value(item, text)
-                for key, item in value.items()
-            }
-        if isinstance(value, tuple):
-            return tuple(self._bind_user_query_value(item, text) for item in value)
-        return value
+        return _bind_user_query_value(value, text)
 
     def _bind_materialized_columns(self, query: QueryExpr) -> QueryExpr:
-        if query.op == "materialized_view" and "columns" not in query.params:
-            name = str(query.params["name"])
-            if name in self.spec.views:
-                return QueryExpr(
-                    op="materialized_view",
-                    params={"name": name, "columns": self.query_output_columns(self.spec.views[name].query)},
-                )
-            return query
-        return QueryExpr(
-            op=query.op,
-            inputs=tuple(self._bind_materialized_columns(item) for item in query.inputs),
-            params=query.params,
-        )
+        return bind_materialized_columns(query, self.spec)
 
     def _concat(
         self,
