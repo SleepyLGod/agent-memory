@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 import json
+import os
 from pathlib import Path
 import pickle
 import re
@@ -15,10 +16,48 @@ import pandas as pd
 import pytest
 
 from adapter_support import build_docetl_adapter, canned_model
-from agent_memory import ClaudeMemory, Mem0Memory, ZepMemory
+from agent_memory import ClaudeMemory, Log, Mem0Memory, Memory, ZepMemory
 from agent_memory.memories.mem0.storage import MEM0_BGE_M3, MEM0_QDRANT_STATEMENTS
 from agent_memory.storage import EmbeddingSpec, StorageDeployment
 from agent_memory.storage.qdrant import QdrantConnector
+
+
+class Blocks(Memory):
+    """Shared overlapping count-window query for export and compiled execution."""
+
+    log = Log({"note": "message"})
+    blocks = log.count_window(size=3, slide=2).process_window(
+        lambda window: window.select(["note"]).sem_agg(
+            input_cols=["note"],
+            output_cols=["seen"],
+            instruction="Read the notes in order.",
+        )
+    )
+
+
+def neo4j_driver(uri: str | None) -> Any:
+    """Open the explicitly configured integration-test service."""
+    neo4j = pytest.importorskip("neo4j")
+    return neo4j.GraphDatabase.driver(
+        uri,
+        auth=(
+            os.environ.get("AGENT_MEMORY_NEO4J_USER", "neo4j"),
+            os.environ.get("AGENT_MEMORY_NEO4J_PASSWORD", "phase3-test"),
+        ),
+    )
+
+
+def clear_neo4j_namespace(driver: Any, namespace: str) -> None:
+    """Remove only the records created in one integration-test namespace."""
+    with driver.session(database="neo4j") as session:
+        session.run(
+            "MATCH ()-[r]->() WHERE r.group_id = $namespace DELETE r",
+            namespace=namespace,
+        ).consume()
+        session.run(
+            "MATCH (n) WHERE n.group_id = $namespace DETACH DELETE n",
+            namespace=namespace,
+        ).consume()
 
 
 def _claude_prompt(raw: str) -> str:

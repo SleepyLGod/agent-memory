@@ -9,21 +9,11 @@ import pytest
 
 import agent_memory as am
 from adapter_support import build_docetl_adapter, canned_model
+from policy_test_support import Blocks
 from agent_memory.runtime.executor import PolicyExecutor
 from agent_memory.runtime.window import WINDOW_SOURCE_INPUT
 
 AdaptedDSLRunner = pytest.importorskip("am_docetl_runner").AdaptedDSLRunner
-
-
-class Blocks(am.Memory):
-    log = am.Log({"note": "message"})
-    blocks = log.count_window(size=3, slide=2).process_window(
-        lambda window: window.select(["note"]).sem_agg(
-            input_cols=["note"],
-            output_cols=["seen"],
-            instruction="Read the notes in order.",
-        )
-    )
 
 
 def run(template: dict, inputs: dict) -> list[dict]:

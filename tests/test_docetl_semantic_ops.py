@@ -519,9 +519,16 @@ def test_a_map_declares_the_fields_it_fills() -> None:
         },
     )
 
-    assert build_map_config(query, columns=("message",))["prompt"] == (
-        "Produce {summary} about {{ input['message'] }}"
+    config = build_map_config(query, columns=("message",))
+    instruction, output_contract = config["prompt"].split("\n\n", maxsplit=1)
+
+    assert instruction == "Produce {summary} about {{ input['message'] }}"
+    assert output_contract == (
+        'Put the task result in the declared output fields ["summary"]. '
+        "Task instructions about plain text, JSON, or other formatting apply to the field values, "
+        "not to the enclosing response format. Submit those fields using the required response schema."
     )
+    assert config["output"]["schema"] == {"summary": "string"}
 
 
 # §2: `I` is `input_cols` when the query gives one. Only the builder can make that

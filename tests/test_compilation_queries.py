@@ -16,7 +16,7 @@ from agent_memory.adapters.docetl.compiled import CompiledDocetlAdapter, compila
 from agent_memory.adapters.docetl.moar_graph import CandidateGraph
 from agent_memory.adapters.docetl.frame_result import with_frame_result
 from agent_memory.adapters.docetl.moar import AdaptedCandidate
-from test_docetl_exported_count_windows import Blocks
+from policy_test_support import Blocks
 from moar_test_support import offline  # noqa: F401 - offline prices and no answer cache
 from adapter_support import topk_backend as topk_backend  # noqa: F401 - native TopK with offline responses
 

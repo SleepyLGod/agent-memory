@@ -19,8 +19,9 @@ from policy_test_support import (
     ZEP_OLD as OLD,
     _zep_add as _add,
     _zep_answers as _answers,
+    clear_neo4j_namespace as _clear_namespace,
+    neo4j_driver as _driver,
 )
-from test_neo4j_storage_real import _clear_namespace, _driver
 
 
 class _OfflineRanking:
@@ -35,7 +36,7 @@ class _OfflineRanking:
 @pytest.mark.skipif(not os.getenv("AGENT_MEMORY_NEO4J_URI"), reason="requires a real Neo4j server")
 def test_default_query_returns_temporal_facts() -> None:
     namespace = f"zep-retrieval-{uuid4()}"
-    driver = _driver()
+    driver = _driver(os.getenv("AGENT_MEMORY_NEO4J_URI"))
     models = _OfflineRanking()
     connector = Neo4jConnector(
         driver=driver, schema=GRAPHITI_NEO4J_SCHEMA,
