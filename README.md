@@ -16,6 +16,7 @@ and MemoryAgentBench.
 Use Python 3.12 or later and [uv](https://docs.astral.sh/uv/). From this checkout:
 
 ```bash
+bash tools/ci/build_docetl_wheel.sh
 uv sync --frozen
 ```
 
