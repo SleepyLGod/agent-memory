@@ -18,6 +18,7 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
+      - run: bash tools/ci/build_docetl_wheel.sh
       - run: uv sync --frozen --dev --extra benchmarks
       - run: uv run ruff check src tests tools examples
       - run: uv run pyright
@@ -34,5 +35,6 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+      - run: bash tools/ci/build_docetl_wheel.sh
       - run: uv sync --frozen --dev --extra benchmarks --extra zep --extra mem0
       - run: PYTHON_DOTENV_DISABLED=1 uv run python -m pytest -q -p no:cacheprovider

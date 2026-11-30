@@ -1,0 +1,244 @@
+diff --git a/docetl/moar/MOARSearch.py b/docetl/moar/MOARSearch.py
+index bed81c4..37d1f40 100644
+--- a/docetl/moar/MOARSearch.py
++++ b/docetl/moar/MOARSearch.py
+@@ -51,6 +51,8 @@ class MOARSearch:
+         sample_dataset_path: Optional[str] = None,
+         max_threads: int | None = None,
+         max_concurrent_agents: int = 3,
++        candidate_factory: Callable[..., Node] = Node,
++        initialize_models: bool = True,
+     ):
+         """
+         Initialize the MOARSearch algorithm.
+@@ -70,7 +72,8 @@ class MOARSearch:
+         """
+ 
+         self.console = DOCETL_CONSOLE
+-        self.root = Node(root_yaml_path, c=exploration_constant, console=self.console)
++        self.candidate_factory = candidate_factory
++        self.root = candidate_factory(root_yaml_path, c=exploration_constant, console=self.console)
+         self.tree_lock = threading.RLock()
+         self.max_concurrent_agents = max_concurrent_agents
+         self.max_threads = max_threads
+@@ -172,6 +175,15 @@ class MOARSearch:
+         self.sample_dataset_path = (
+             sample_dataset_path  # Path to sample dataset for optimization
+         )
++        self._model_trials_initialized = False
++        if initialize_models:
++            self.initialize_model_trials()
++
++    def initialize_model_trials(self) -> None:
++        """Run the native initial model trials, optionally deferred by the caller."""
++        if self._model_trials_initialized:
++            return
++        self._model_trials_initialized = True
+         self.console.log(
+             "[bold blue]Building first layer nodes of the search graph[/bold blue]"
+         )
+@@ -199,8 +211,8 @@ class MOARSearch:
+ 
+             write_pipeline_yaml(new_yaml_file, new_yaml_path)
+ 
+-            new_node = Node(
+-                yaml_file_path=new_yaml_path, parent=self.root, console=self.console
++            new_node = self.candidate_factory(
++                new_yaml_path, parent=self.root, console=self.console
+             )
+             cost, accuracy = self.simulate(new_node)
+             self.total_search_cost += max(cost, 0)
+@@ -240,6 +252,10 @@ class MOARSearch:
+             self.directive_name_to_obj[model_specific_directive.name] = (
+                 model_specific_directive
+             )
++            self.action_rewards.setdefault(model_specific_directive, 0.0)
++            self.action_cost_changes.setdefault(model_specific_directive, 0.0)
++            self.action_accuracy_changes.setdefault(model_specific_directive, 0.0)
++            self.action_counts.setdefault(model_specific_directive, 0.0)
+ 
+             action_name = "change to " + child_model
+             action = self.directive_name_to_obj.get(action_name)
+@@ -1187,7 +1203,7 @@ class MOARSearch:
+         write_pipeline_yaml(new_parsed_yaml, new_yaml_path)
+ 
+         # generate the child node
+-        child = Node(
++        child = self.candidate_factory(
+             yaml_file_path=new_yaml_path,
+             parent=node,
+             console=self.console,
+diff --git a/docetl/operations/extract.py b/docetl/operations/extract.py
+index 45787a5..a7aac58 100644
+--- a/docetl/operations/extract.py
++++ b/docetl/operations/extract.py
+@@ -362,6 +362,7 @@ Return only the JSON object with your patterns, no explanatory text.
+             {
+                 "extraction_instructions": extraction_instructions,
+                 "text_content": text_content,
++                "retrieval_context": retrieval_context,
+             },
+         )
+         # Prepare messages for LLM
+diff --git a/docetl/reasoning_optimizer/directives/change_model_cost.py b/docetl/reasoning_optimizer/directives/change_model_cost.py
+index 04ce4ef..7b31561 100644
+--- a/docetl/reasoning_optimizer/directives/change_model_cost.py
++++ b/docetl/reasoning_optimizer/directives/change_model_cost.py
+@@ -238,6 +238,12 @@ class ChangeModelCostDirective(Directive):
+             f"Please output only the ChangeModelInstantiateSchema as JSON."
+         )
+ 
++    def _current_models(
++        self, original_op: Dict, global_default_model: str | None
++    ) -> set[str | None]:
++        """Return the models replaced by this directive's apply method."""
++        return {original_op.get("model", global_default_model)}
++
+     def llm_instantiate(
+         self,
+         global_default_model: str,
+@@ -292,9 +298,10 @@ class ChangeModelCostDirective(Directive):
+             try:
+                 parsed_res = json.loads(resp.choices[0].message.content)
+                 schema = ChangeModelInstantiateSchema(**parsed_res)
+-                orig_model = global_default_model
+-                if "model" in original_op:
+-                    orig_model = original_op.get("model")
++                current_models = self._current_models(original_op, global_default_model)
++                # Unifying mixed roles changes the plan even if one role already
++                # uses the proposed model.
++                orig_model = next(iter(current_models)) if len(current_models) == 1 else None
+                 # Validate the model is in the allowed model list
+                 ChangeModelInstantiateSchema.validate_diff_model_in_list(
+                     orig_model=orig_model,
+@@ -369,27 +376,20 @@ class ChangeModelCostDirective(Directive):
+             self.allowed_model_list = allowed_model_list
+ 
+         new_ops_list = deepcopy(operators)
+-        inst_error = 0
+         for target_op in target_ops:
+             target_op_config = [op for op in operators if op["name"] == target_op][0]
+             # Instantiate the directive
+-            try:
+-                rewrite, message_history, call_cost = self.llm_instantiate(
+-                    global_default_model,
+-                    target_op_config,
+-                    agent_llm,
+-                    dataset,
+-                    message_history,
+-                    model_stats,
+-                )
+-                print(rewrite)
+-            except Exception:
+-                inst_error += 1
++            rewrite, message_history, call_cost = self.llm_instantiate(
++                global_default_model,
++                target_op_config,
++                agent_llm,
++                dataset,
++                message_history,
++                model_stats,
++            )
++            print(rewrite)
+             new_ops_list = self.apply(
+                 global_default_model, new_ops_list, target_op, rewrite
+             )
+ 
+-        if inst_error == len(target_ops):
+-            print("CHANGE MODEL COST ERROR")
+-            return None, message_history
+         return new_ops_list, message_history, call_cost
+diff --git a/docetl/reasoning_optimizer/directives/deterministic_doc_compression.py b/docetl/reasoning_optimizer/directives/deterministic_doc_compression.py
+index 2d8e875..ba28922 100644
+--- a/docetl/reasoning_optimizer/directives/deterministic_doc_compression.py
++++ b/docetl/reasoning_optimizer/directives/deterministic_doc_compression.py
+@@ -265,12 +265,12 @@ def transform(input_doc):
+             resp = completion(
+                 model=agent_llm,
+                 messages=message_history,
+-                response_format=DeterministicDocCompressionInstantiateSchema,
++                response_format=self.instantiate_schema_type,
+             )
+             call_cost = resp._hidden_params.get("response_cost", 0)
+             try:
+                 parsed_res = json.loads(resp.choices[0].message.content)
+-                schema = DeterministicDocCompressionInstantiateSchema(**parsed_res)
++                schema = self.instantiate_schema_type(**parsed_res)
+ 
+                 # Validate against target operations
+                 schema.validate_against_target_ops(target_ops_configs)
+diff --git a/docetl/reasoning_optimizer/instantiate_schemas.py b/docetl/reasoning_optimizer/instantiate_schemas.py
+index d8ddd35..4ef5705 100644
+--- a/docetl/reasoning_optimizer/instantiate_schemas.py
++++ b/docetl/reasoning_optimizer/instantiate_schemas.py
+@@ -3,6 +3,7 @@ import os
+ import re
+ from typing import Dict, List, Optional
+ 
++from jinja2 import Environment, TemplateSyntaxError, nodes
+ from pydantic import BaseModel, Field, field_validator
+ 
+ 
+@@ -47,7 +48,7 @@ class MapOpConfig(BaseModel):
+ 
+     Attributes:
+         name (str): The name of the Map operator.
+-        prompt (str): Jinja prompt template for the inserted Map operator. Must refer to the input document keys as {{ input.key }}.
++        prompt (str): Jinja prompt template referencing input document keys via dot or bracket access.
+         output_keys (List[str]): The keys of the output of the Map operator, to be referenced in the downstream operator's prompt.
+         model (str): The model to use for the Map operator.
+     """
+@@ -55,7 +56,7 @@ class MapOpConfig(BaseModel):
+     name: str = Field(..., description="The name of the Map operator")
+     prompt: str = Field(
+         ...,
+-        description="Jinja prompt template for the inserted Map operator. Must refer to the input document keys as {{ input.key }}.",
++        description="Jinja prompt template for the inserted Map operator. Must refer to input document keys as {{ input.key }} or {{ input['key'] }}.",
+     )
+     output_keys: List[str] = Field(
+         ...,
+@@ -65,7 +66,7 @@ class MapOpConfig(BaseModel):
+     @classmethod
+     def validate_prompt_contains_input_key(cls, value: str) -> str:
+         """
+-        Validator to ensure the prompt contains at least one {{ input.key }} reference.
++        Ensure the prompt contains an input attribute or item reference.
+ 
+         Args:
+             value (str): The prompt string.
+@@ -74,12 +75,19 @@ class MapOpConfig(BaseModel):
+             str: The validated prompt string.
+ 
+         Raises:
+-            ValueError: If no {{ input.key }} pattern is found in the prompt.
++            ValueError: If the template is invalid or contains no input key reference.
+         """
+-        # Matches {{ input.key }} for any key (non-whitespace, non-})
+-        if not re.search(r"\{\{\s*input\.[^}\s]+\s*\}\}", value):
++        try:
++            template = Environment().parse(value)
++        except TemplateSyntaxError as error:
++            raise ValueError(f"Invalid Jinja template: {error}") from error
++        if not any(
++            isinstance(node.node, nodes.Name) and node.node.name == "input"
++            for node in template.find_all((nodes.Getattr, nodes.Getitem))
++        ):
+             raise ValueError(
+-                "The prompt must contain at least one '{{ input.key }}' reference."
++                "The prompt must contain at least one input key reference "
++                "such as '{{ input.key }}' or \"{{ input['key'] }}\"."
+             )
+         return value
+ 
+diff --git a/pyproject.toml b/pyproject.toml
+index 656454f..729e049 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,6 +1,6 @@
+ [project]
+ name = "docetl"
+-version = "0.3.0"
++version = "0.3.0+am.2"
+ description = "ETL with LLM operations."
+ readme = "README.md"
+ requires-python = ">=3.10"

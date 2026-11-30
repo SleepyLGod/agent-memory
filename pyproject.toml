@@ -8,7 +8,7 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "docetl==0.3.0",
+    "docetl==0.3.0+am.2",
     "dspy>=3.2.0",
     "json5>=0.14.0",
     "lotus-ai==1.1.4",
@@ -19,6 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+named-graph = ["am-docetl-runner==0.1.2"]
 benchmarks = [
   "editdistance>=0.8.1",
   "pyarrow>=18.0.0",
@@ -36,6 +37,13 @@ mem0 = [
 [build-system]
 requires = ["uv_build>=0.8.11,<0.9.0"]
 build-backend = "uv_build"
+
+[tool.uv.workspace]
+members = ["packages/am-docetl-runner"]
+
+[tool.uv.sources]
+am-docetl-runner = { workspace = true }
+docetl = { path = "packages/docetl-extension/wheels/docetl-0.3.0+am.2-py3-none-any.whl" }
 
 [dependency-groups]
 dev = [

@@ -1,9 +1,15 @@
 version = 1
-revision = 3
+revision = 2
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
     "python_full_version < '3.14'",
+]
+
+[manifest]
+members = [
+    "agent-memory",
+    "am-docetl-runner",
 ]
 
 [[package]]
@@ -31,6 +37,9 @@ mem0 = [
     { name = "qdrant-client" },
     { name = "sentence-transformers" },
 ]
+named-graph = [
+    { name = "am-docetl-runner" },
+]
 zep = [
     { name = "neo4j" },
     { name = "sentence-transformers" },
@@ -49,7 +58,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "docetl", specifier = "==0.3.0" },
+    { name = "am-docetl-runner", marker = "extra == 'named-graph'", editable = "packages/am-docetl-runner" },
+    { name = "docetl", path = "packages/docetl-extension/wheels/docetl-0.3.0+am.2-py3-none-any.whl" },
     { name = "dspy", specifier = ">=3.2.0" },
     { name = "editdistance", marker = "extra == 'benchmarks'", specifier = ">=0.8.1" },
     { name = "json5", specifier = ">=0.14.0" },
@@ -65,7 +75,7 @@ requires-dist = [
     { name = "sentence-transformers", marker = "extra == 'zep'", specifier = "==3.4.1" },
     { name = "tiktoken", marker = "extra == 'benchmarks'", specifier = ">=0.8.0" },
 ]
-provides-extras = ["benchmarks", "zep", "mem0"]
+provides-extras = ["named-graph", "benchmarks", "zep", "mem0"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -241,6 +251,17 @@ sdist = { url = "https://files.pythonhosted.org/packages/61/62/06741b57915636024
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fb/76/641ae371508676492379f16e2fa48f4e2c11741bd63c48be4b12a6b09cba/aiosignal-1.4.0-py3-none-any.whl", hash = "sha256:053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e", size = 7490, upload-time = "2025-07-03T22:54:42.156Z" },
 ]
+
+[[package]]
+name = "am-docetl-runner"
+version = "0.1.2"
+source = { editable = "packages/am-docetl-runner" }
+dependencies = [
+    { name = "docetl" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "docetl", path = "packages/docetl-extension/wheels/docetl-0.3.0+am.2-py3-none-any.whl" }]
 
 [[package]]
 name = "annotated-doc"
@@ -971,8 +992,8 @@ wheels = [
 
 [[package]]
 name = "docetl"
-version = "0.3.0"
-source = { registry = "https://pypi.org/simple" }
+version = "0.3.0+am.2"
+source = { path = "packages/docetl-extension/wheels/docetl-0.3.0+am.2-py3-none-any.whl" }
 dependencies = [
     { name = "asteval" },
     { name = "bargain" },
@@ -1002,10 +1023,60 @@ dependencies = [
     { name = "typer" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/96/e6/8f0e2040ee2c9ab4378cc732db5ec7abb0057797982393e949ee60939713/docetl-0.3.0.tar.gz", hash = "sha256:64df51cd5ad5b61a0dc94bf427a5c35de9a9a0ebe548c0a92099079c04635208", size = 417267, upload-time = "2026-06-17T03:27:33.849Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/70/ef/7a55694e5e2b8b4895e2a450cb4b24e549f1dca415d5dc85f0a44407b6ed/docetl-0.3.0-py3-none-any.whl", hash = "sha256:e5c42082cca0f14b6381f7cba3b7695cebf68b4c0a54af3c9a0b48158e8bdf24", size = 514610, upload-time = "2026-06-17T03:27:32.248Z" },
+    { filename = "docetl-0.3.0+am.2-py3-none-any.whl", hash = "sha256:73f1f699511cdf7b46838c593c8996cea82d2fbf303345f244a05bf143ca7504" },
 ]
+
+[package.metadata]
+requires-dist = [
+    { name = "asteval", specifier = ">=1.0.4" },
+    { name = "azure-ai-documentintelligence", marker = "extra == 'parsing'", specifier = ">=1.0.0b4" },
+    { name = "azure-ai-documentintelligence", marker = "extra == 'server'", specifier = ">=1.0.0b4" },
+    { name = "azure-ai-formrecognizer", marker = "extra == 'server'", specifier = ">=3.3.3" },
+    { name = "bargain", specifier = ">=0.1.3" },
+    { name = "beautifulsoup4", marker = "extra == 'server'", specifier = ">=4.12.0" },
+    { name = "boto3", specifier = ">=1.37.27" },
+    { name = "diskcache", specifier = ">=5.6.3" },
+    { name = "docling", marker = "extra == 'server'", specifier = ">=2.5.2" },
+    { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.115.4" },
+    { name = "frozendict", specifier = ">=2.4.4" },
+    { name = "google-auth", specifier = ">=2.49.2" },
+    { name = "httpx", marker = "extra == 'server'", specifier = ">=0.27.2" },
+    { name = "jsonschema", specifier = ">=4.23.0" },
+    { name = "lancedb", marker = "extra == 'retrieval'", specifier = ">=0.7.0" },
+    { name = "litellm", specifier = ">=1.83.0" },
+    { name = "lzstring", specifier = ">=1.0.4" },
+    { name = "markdownify", marker = "extra == 'server'", specifier = ">=0.11.0" },
+    { name = "markitdown", extras = ["all"], marker = "extra == 'server'", specifier = ">=0.1.0" },
+    { name = "matplotlib", specifier = ">=3.7.0" },
+    { name = "modal", specifier = ">=0.64.0" },
+    { name = "nltk", specifier = ">=3.8.0" },
+    { name = "numpy", specifier = ">=1.24.0" },
+    { name = "openai-agents", extras = ["litellm"], specifier = ">=0.17.5" },
+    { name = "openpyxl", marker = "extra == 'parsing'", specifier = ">=3.1.5" },
+    { name = "paddlepaddle", marker = "extra == 'parsing'", specifier = ">=2.6.2,<3.2" },
+    { name = "pandas", specifier = ">=2.3.0" },
+    { name = "playwright", marker = "extra == 'server'", specifier = ">=1.0.0" },
+    { name = "pydantic", specifier = ">=2.9.2" },
+    { name = "pydub", marker = "extra == 'parsing'", specifier = ">=0.25.1" },
+    { name = "pymupdf", marker = "extra == 'parsing'", specifier = ">=1.24.10" },
+    { name = "pyrate-limiter", specifier = ">=3.7.0,<4" },
+    { name = "python-docx", marker = "extra == 'parsing'", specifier = ">=1.1.2" },
+    { name = "python-levenshtein", specifier = ">=0.21.0" },
+    { name = "python-multipart", specifier = ">=0.0.20" },
+    { name = "python-pptx", marker = "extra == 'parsing'", specifier = ">=1.0.2" },
+    { name = "rank-bm25", specifier = ">=0.2.2" },
+    { name = "rapidfuzz", specifier = ">=3.10.0" },
+    { name = "rich", specifier = ">=13.7.1" },
+    { name = "scikit-learn", specifier = ">=1.5.2" },
+    { name = "scipy", specifier = ">=1.10.0" },
+    { name = "textual", marker = "extra == 'tui'", specifier = ">=8.2.7" },
+    { name = "tqdm", specifier = ">=4.66.4" },
+    { name = "typer", specifier = ">=0.16.0" },
+    { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.31.0" },
+    { name = "websockets", specifier = ">=13.1" },
+]
+provides-extras = ["parsing", "retrieval", "server", "tui"]
 
 [[package]]
 name = "dspy"
