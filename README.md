@@ -74,6 +74,67 @@ To define your own memory, start with the
 [Operator API](docs/design/operator-api.md) and
 [grouped aggregation guide](docs/design/groupby_agg.md).
 
+## Prepare a backend with optional optimization
+
+`am.compile()` prepares the backend before normal `add()` calls. With no offline
+optimization, it returns the original adapter and keeps its existing settings:
+
+```python
+import agent_memory as am
+from agent_memory.adapters import DocetlAdapter
+
+# baseline_model is supplied by your application.
+adapter = DocetlAdapter(model=baseline_model)
+backend = am.compile(am.ClaudeMemory, adapter=adapter, optimization=None)
+memory = am.ClaudeMemory(adapter=backend)
+```
+
+To enable DocETL MOAR search, first install the optional runner:
+
+```bash
+uv sync --frozen --extra named-graph
+```
+
+Then supply your planning model, candidate models, evaluation and request budget:
+
+```python
+from agent_memory.adapters.docetl.compiled import MOAR
+
+backend = am.compile(
+    am.ClaudeMemory,
+    adapter=adapter,
+    optimization=MOAR(
+        planning_model=planning_model,
+        models=candidate_models,
+        evaluation=evaluation_for_query,
+        budget=budget,
+        goal="cost",
+    ),
+)
+memory = am.ClaudeMemory(adapter=backend)
+# Use memory.add(...) and memory.query(...) normally.
+```
+
+The configuration names above are application-provided values, not bundled model
+or dataset defaults. `evaluation_for_query(task)` receives a `CompilationQuery`
+with its query, node ID and execution kind. Return a `SampleEvaluation` containing
+that query's named-input samples and scoring callable, or `None` to explicitly
+leave it unoptimized. `budget` is a caller-configured `RequestBudget`, shared
+across the compilation's searches. See the
+[evaluation tools](tools/evaluation/moar_dataset/README.md) for sample preparation.
+
+**Enabling MOAR can make paid model calls during `compile()`.** Selected plans
+remain in memory. Normal `add()` executes those plans without searching again;
+explicitly unoptimized queries retain the original adapter path. A selected
+plan's execution failure is reported, not retried through the original plan.
+For policies using storage, pass the same `storage=storage` to both `am.compile()`
+and the memory constructor. Reuse the prepared backend when restoring a snapshot;
+existing compatibility checks still apply.
+
+LOTUS also accepts `am.compile(..., optimization=None)` and retains its
+`LotusExecutionConfig`, including enabled operator optimizations. MOAR compilation
+currently requires DocETL; combining it with LOTUS reports an error.
+
 ## Run a benchmark
 
 All three runners use the same workflow: prepare a bundle, choose a system,
