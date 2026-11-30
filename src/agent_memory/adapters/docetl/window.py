@@ -59,13 +59,6 @@ def execute_process_window(
         window_inputs = dict(inputs)
         window_inputs[WINDOW_SOURCE_INPUT] = window.frame
         results.append(execute(process_query, window_inputs))
-    if not results:
-        return pd.DataFrame(
-            columns=output_columns(
-                process_query,
-                window_source_columns=_source_columns(source),
-            )
-        )
     return pd.concat(results, ignore_index=True)
 
 
