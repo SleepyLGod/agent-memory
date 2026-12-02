@@ -8,15 +8,37 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "docetl==0.3.0+am.6",
     "dspy>=3.2.0",
     "json5>=0.14.0",
+    "jsonschema>=4.0",
     "lotus-ai==1.1.4",
     "nltk>=3.9.1",
+    "openai==2.36.0",
     "pandas>=2.3.3",
     "python-dotenv>=1.2.2",
 ]
 
+[project.entry-points."docetl.operation"]
+am_rows = "agent_memory.adapters.docetl.graph_rows:GraphRows"
+am_map = "agent_memory.adapters.docetl.strict_map:StrictMap"
+am_resolve = "agent_memory.adapters.docetl.strict_resolve:StrictResolve"
+am_join_rank = "agent_memory.adapters.docetl.sem_join:JoinRankingMap"
+am_parallel_map = "agent_memory.adapters.docetl.candidate_operations:StrictParallelMap"
+am_extract = "agent_memory.adapters.docetl.candidate_operations:StrictExtract"
+am_code_map = "agent_memory.adapters.docetl.strict_code:StrictCodeMap"
+am_code_reduce = "agent_memory.adapters.docetl.strict_code:StrictCodeReduce"
+am_code_filter = "agent_memory.adapters.docetl.strict_code:StrictCodeFilter"
+am_transform = "agent_memory.adapters.docetl.candidate_operations:CandidateTransform"
+am_split = "agent_memory.adapters.docetl.chunks:CheckedSplit"
+am_chunk_sample = "agent_memory.adapters.docetl.chunks:ChunkSample"
+am_chunk_topk = "agent_memory.adapters.docetl.chunks:ChunkTopK"
+am_filter = "agent_memory.adapters.docetl.graph_predicates:GraphFilter"
+am_topk = "agent_memory.adapters.docetl.strict_topk:StrictTopK"
+am_equijoin = "agent_memory.adapters.docetl.graph_predicates:GraphEquijoin"
+
 [project.optional-dependencies]
+named-graph = ["am-docetl-runner==0.1.6"]
 benchmarks = [
   "editdistance>=0.8.1",
   "pyarrow>=18.0.0",
@@ -35,6 +57,13 @@ mem0 = [
 requires = ["uv_build>=0.8.11,<0.9.0"]
 build-backend = "uv_build"
 
+[tool.uv.workspace]
+members = ["packages/am-docetl-runner"]
+
+[tool.uv.sources]
+am-docetl-runner = { workspace = true }
+docetl = { path = "packages/docetl-extension/wheels/docetl-0.3.0+am.6-py3-none-any.whl" }
+
 [dependency-groups]
 dev = [
     "ipykernel>=7.2.0",
@@ -52,6 +81,15 @@ target-version = "py312"
 [tool.pyright]
 pythonVersion = "3.12"
 include = [
+    "src/agent_memory/maintenance.py",
+    "src/agent_memory/planning.py",
+    "src/agent_memory/adapters/lotus/stateful.py",
+    "tests/test_stateful_maintenance.py",
+    "src/agent_memory/adapters/lotus/composable.py",
+    "src/agent_memory/adapters/lotus/ranking_validation.py",
+    "src/agent_memory/memories/claude",
+    "tests/test_composable.py",
+    "tests/test_ranking_validation.py",
     "src/agent_memory/evaluation/agent_memory_drivers.py",
     "src/agent_memory/evaluation/artifacts.py",
     "src/agent_memory/evaluation/bundle.py",

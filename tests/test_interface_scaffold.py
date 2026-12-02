@@ -17,6 +17,7 @@ import pytest
 from dotenv import load_dotenv
 
 import agent_memory as am
+from moar_test_support import legacy_topics_spec
 from agent_memory.policy.aggregates import MinAggregateSpec, normalize_aggregate_specs
 from agent_memory.adapters import LotusAdapter
 from agent_memory.adapters.lotus.context import (
@@ -77,7 +78,6 @@ from agent_memory.adapters.lotus.sem_filter import (
 )
 import agent_memory.adapters.lotus.sem_groupby as sem_groupby_module
 from agent_memory.adapters.lotus.sem_groupby import (
-    assign_declared_labels,
     assign_semantic_group_ids,
     evaluate_group_matches,
     lower_pairwise_grouping_instruction,
@@ -472,8 +472,11 @@ def test_topics_expression_uses_chain_groupby_then_aggregation() -> None:
         "type",
         "body",
     )
-    sem_groupby_expr = sem_agg_expr.inputs[0]
+    grouped = sem_agg_expr.inputs[0]
+    assert grouped.op == "group_by"
+    sem_groupby_expr = grouped.inputs[0]
     assert sem_groupby_expr.op == "sem_groupby"
+    assert sem_groupby_expr.params["membership"] == "multiple"
     assert sem_groupby_expr.params["input_cols"] == ("name", "description", "type")
     projection_expr = sem_groupby_expr.inputs[0]
     assert projection_expr.op == "select"
@@ -545,6 +548,7 @@ def test_topics_expression_uses_chain_groupby_then_aggregation() -> None:
 
 def test_grouped_relation_sem_agg_returns_normal_relation() -> None:
     grouped = am.Log().sem_groupby(
+        membership=None,
         input_cols=["topic_name"],
         instruction="Rows whose {topic_name} values refer to the same durable memory topic belong in one group.",
     )
@@ -566,6 +570,7 @@ def test_grouped_relation_sem_agg_returns_normal_relation() -> None:
 def test_sem_groupby_membership_contract_is_optional_and_validated() -> None:
     log = am.Log({"topic_name": "Topic name."})
     unspecified = log.sem_groupby(
+        membership=None,
         input_cols=["topic_name"],
         instruction="Group matching topics.",
     )
@@ -627,6 +632,47 @@ def test_grouped_relation_agg_accepts_public_aggregate_specs() -> None:
     )
 
 
+@pytest.mark.parametrize("input_cols", [None, ["tenant", "message"]])
+def test_grouped_sem_agg_default_outputs_exclude_keys(input_cols) -> None:
+    source = am.Source({"tenant": "Scope", "message": "Text"})
+    query = source.group_by("tenant").sem_agg(
+        input_cols=input_cols, instruction="Summarize"
+    )
+    assert tuple(col.name for col in query.expr.params["output_cols"]) == ("message",)
+    assert output_columns(query.expr) == ("tenant", "message")
+
+
+@pytest.mark.parametrize("descriptor", [False, True])
+@pytest.mark.parametrize("outputs", [["tenant", "answer"], {"tenant": "Scope"}])
+def test_grouped_sem_agg_rejects_model_generated_keys(descriptor, outputs) -> None:
+    grouped = am.Source({"tenant": "Scope", "message": "Text"}).group_by("tenant")
+    with pytest.raises(ValueError, match="group.*key"):
+        if descriptor:
+            grouped.agg(am.sem_agg(output_cols=outputs, instruction="Summarize"))
+        else:
+            grouped.sem_agg(output_cols=outputs, instruction="Summarize")
+
+
+def test_grouped_sem_agg_requires_a_non_key_default_output() -> None:
+    grouped = am.Source({"tenant": "Scope"}).group_by("tenant")
+    with pytest.raises(ValueError, match="non-key output"):
+        grouped.sem_agg(instruction="Summarize")
+
+
+def test_legacy_sem_groupby_still_generates_semantic_keys() -> None:
+    source = am.Source({"name": "Name", "body": "Text"})
+    grouped = source.sem_groupby(
+        membership=None, input_cols=["name"], instruction="Group names"
+    )
+    direct = grouped.sem_agg(
+        input_cols=["name", "body"], output_cols=["name", "body"], instruction="Merge"
+    )
+    descriptor = grouped.agg(
+        am.sem_agg(input_cols=["name", "body"], output_cols=["name", "body"], instruction="Merge")
+    )
+    assert output_columns(direct.expr) == output_columns(descriptor.expr) == ("name", "body")
+
+
 def test_min_public_api_supports_global_grouped_and_mixed_aggregation() -> None:
     log = am.Log({"group": "Group.", "value": "Value."})
 
@@ -644,6 +690,7 @@ def test_min_public_api_supports_global_grouped_and_mixed_aggregation() -> None:
     assert output_columns(mixed.expr) == ("group", "minimum", "values")
 
     semantic_grouped = log.sem_groupby(
+        membership=None,
         input_cols=["group"],
         instruction="Rows have the same {group}.",
     )
@@ -720,6 +767,7 @@ def test_sem_groupby_agg_preserves_optional_partition_by_schema() -> None:
         }
     )
     aggregated = log.sem_groupby(
+        membership=None,
         input_cols=["name"],
         partition_by="group_id",
         instruction="Rows refer to the same entity.",
@@ -739,6 +787,7 @@ def test_sem_groupby_agg_preserves_optional_partition_by_schema() -> None:
 
 def test_sem_groupby_array_agg_public_api_is_not_supported() -> None:
     grouped = am.Log({"name": "Entity name."}).sem_groupby(
+        membership=None,
         input_cols=["name"],
         instruction="Rows refer to the same entity.",
     )
@@ -749,6 +798,7 @@ def test_sem_groupby_array_agg_public_api_is_not_supported() -> None:
 
 def test_sem_groupby_agg_rejects_array_only_specs() -> None:
     grouped = am.Log({"name": "Entity name."}).sem_groupby(
+        membership=None,
         input_cols=["name"],
         instruction="Rows refer to the same entity.",
     )
@@ -785,43 +835,27 @@ def test_aggregate_spec_normalization_rejects_duplicate_outputs() -> None:
         )
 
 
-def test_sem_groupby_accepts_declared_labels() -> None:
-    grouped = am.Log().sem_groupby(
-        input_cols=["title", "abstract"],
-        instruction="Assign each paper to the best matching research area.",
-        labels={
-            "systems": "Systems and databases.",
-            "ml": "Machine learning.",
-        },
-    )
-
-    labels = grouped.expr.params["labels"]
-
-    assert grouped.expr.params["label_col"] == "_label"
-    assert tuple(label.name for label in labels) == ("systems", "ml")
-    assert tuple(label.description for label in labels) == (
-        "Systems and databases.",
-        "Machine learning.",
-    )
-
-
-def test_sem_groupby_accepts_explicit_label_column() -> None:
-    grouped = am.Log().sem_groupby(
-        input_cols=["title"],
-        instruction="Assign each paper to a label.",
-        labels={"systems": "Systems papers."},
-        label_col="paper_area",
-    )
-
-    assert grouped.expr.params["label_col"] == "paper_area"
-
-
-def test_sem_groupby_rejects_empty_labels() -> None:
-    with pytest.raises(ValueError, match="labels cannot be empty"):
+@pytest.mark.parametrize("membership", [None, "exclusive"])
+@pytest.mark.parametrize(
+    ("keyword", "value"),
+    [
+        ("labels", {"systems": "Systems papers."}),
+        ("labels", {}),
+        ("labels", None),
+        ("label_col", "paper_area"),
+    ],
+)
+def test_sem_groupby_rejects_removed_label_arguments(
+    membership: str | None,
+    keyword: str,
+    value: Any,
+) -> None:
+    with pytest.raises(TypeError, match=f"unexpected keyword argument '{keyword}'"):
         am.Log().sem_groupby(
+            membership=membership,
             input_cols=["title"],
-            instruction="Assign each paper to a label.",
-            labels={},
+            instruction="Group papers about the same topic.",
+            **{keyword: value},
         )
 
 
@@ -961,6 +995,22 @@ def test_process_window_builder_infers_join_suffix_columns() -> None:
         "name:right",
         "body:right",
     )
+
+
+# §6: suffixing may not republish a name a frame already carries. The left frame is what
+# an earlier join published, so its `name:left` is taken and `name` would suffix onto it.
+def test_a_join_that_would_publish_one_name_twice_is_refused() -> None:
+    earlier = am.Log(
+        {
+            "id": "Message id.",
+            "name": "Name.",
+            "name:left": "What an earlier join published.",
+        }
+    )
+    later = am.Log({"id": "Message id.", "name": "Name."})
+
+    with pytest.raises(ValueError, match="two columns"):
+        output_columns(earlier.join(later, on="id").expr)
 
 
 def test_process_window_builder_infers_sem_join_suffix_columns() -> None:
@@ -1384,8 +1434,46 @@ def test_differential_instruction_rewriter_rewrites_state_reaggregation_placehol
         )
 
 
-def test_differential_instruction_rewriter_ignores_non_column_braces() -> None:
-    instruction = "Keep {{name}} and {not a column} untouched, rewrite {name}."
+def test_differential_instruction_rewriter_refuses_a_non_column_brace() -> None:
+    """The rewriter reads the same grammar as the renderer, so it refuses what it refuses."""
+
+    with pytest.raises(ValueError, match="not a column"):
+        DifferentialInstructionRewriter().groupby_to_join(
+            "Keep {not a column} as written, rewrite {name}.",
+            input_cols=("name",),
+        )
+
+
+def test_differential_instruction_rewriter_qualifies_a_name_that_carries_a_segment() -> None:
+    """A whole column name is qualified like any other: here `fact:left` is a name."""
+
+    rewritten = DifferentialInstructionRewriter().agg_to_map(
+        "Compare {fact:left} with {fact}.",
+        input_cols=("fact", "fact:left"),
+        output_cols=(),
+    )
+
+    assert rewritten == (
+        "Compare {fact:left:left} and {fact:left:right} with "
+        "{fact:left} and {fact:right}."
+    )
+
+
+def test_differential_instruction_rewriter_keeps_literal_text_literal() -> None:
+    """A brace written as text comes back as text, doubled so it reads as text again."""
+
+    rewritten = DifferentialInstructionRewriter().groupby_to_join(
+        "Quote {{x}} and a lone } then {name}.",
+        input_cols=("name",),
+    )
+
+    assert rewritten == (
+        "Quote {{x}} and a lone }} then {name:left} and {name:right}."
+    )
+
+
+def test_differential_instruction_rewriter_keeps_an_escaped_brace_literal() -> None:
+    instruction = "Keep {{name}} and rewrite {name}."
 
     rewritten = DifferentialInstructionRewriter().groupby_to_join(
         instruction,
@@ -1393,12 +1481,12 @@ def test_differential_instruction_rewriter_ignores_non_column_braces() -> None:
     )
 
     assert "{{name}}" in rewritten
-    assert "{not a column}" in rewritten
     assert "{name:left} and {name:right}" in rewritten
 
 
 def test_differential_rules_reject_unsupported_operators() -> None:
     grouped = am.Log().sem_groupby(
+        membership=None,
         input_cols=["topic_name"],
         instruction="Rows whose {topic_name} values refer to the same durable memory topic belong in one group.",
     )
@@ -1963,6 +2051,7 @@ def test_join_map_composes_partitioned_semantic_grouping_with_exact_keys() -> No
         {"group_id": "Partition.", "name": "Name.", "body": "Evidence."}
     )
     direct = log.sem_groupby(
+        membership=None,
         input_cols=["name"],
         partition_by="group_id",
         instruction="Rows with {name} refer to the same entity.",
@@ -2102,7 +2191,7 @@ def test_differential_rules_support_explode_and_unnest_fragments() -> None:
 
 
 def test_compressed_rule_builds_claude_topics_full_next_view() -> None:
-    view = am.ClaudeMemory.spec().views["topics"]
+    view = legacy_topics_spec().views["topics"]
 
     differentiated = QueryDifferentiator(
         rules=DifferentialRules(grouped_agg_rule="compressed"),
@@ -2137,7 +2226,7 @@ def test_compressed_rule_builds_claude_topics_full_next_view() -> None:
 
 
 def test_default_grouped_agg_rule_uses_join_map() -> None:
-    view = am.ClaudeMemory.spec().views["topics"]
+    view = legacy_topics_spec().views["topics"]
 
     differentiated = QueryDifferentiator().differentiate(view)
     ops = _query_ops(differentiated)
@@ -2148,7 +2237,7 @@ def test_default_grouped_agg_rule_uses_join_map() -> None:
 
 
 def test_explicit_compressed_grouped_agg_rule_remains_available() -> None:
-    view = am.ClaudeMemory.spec().views["topics"]
+    view = legacy_topics_spec().views["topics"]
 
     differentiated = QueryDifferentiator(
         rules=DifferentialRules(grouped_agg_rule="compressed"),
@@ -2162,7 +2251,7 @@ def test_explicit_compressed_grouped_agg_rule_remains_available() -> None:
 
 
 def test_changed_aware_grouped_agg_rule_emits_touched_group_shape() -> None:
-    view = am.ClaudeMemory.spec().views["topics"]
+    view = legacy_topics_spec().views["topics"]
     differentiated = QueryDifferentiator(
         rules=DifferentialRules(grouped_agg_rule="changed-aware"),
     ).differentiate(view)
@@ -2194,6 +2283,7 @@ def test_changed_aware_partitioned_grouping_uses_partition_and_group_id() -> Non
     query = (
         am.Log({"group_id": "Partition.", "name": "Name.", "body": "Body."})
         .sem_groupby(
+            membership=None,
             input_cols=["name"],
             partition_by="group_id",
             instruction="Rows with {name} refer to the same entity.",
@@ -2231,7 +2321,7 @@ def test_changed_aware_partitioned_grouping_uses_partition_and_group_id() -> Non
 
 
 def test_join_map_grouped_agg_rule_emits_join_map_shape() -> None:
-    view = am.ClaudeMemory.spec().views["topics"]
+    view = legacy_topics_spec().views["topics"]
     differentiated = QueryDifferentiator(
         rules=DifferentialRules(grouped_agg_rule="join-map"),
     ).differentiate(view)
@@ -2251,7 +2341,7 @@ def test_join_map_grouped_agg_rule_emits_join_map_shape() -> None:
 
 
 def test_changed_aware_grouped_agg_execution_keeps_old_only_groups() -> None:
-    view = am.ClaudeMemory.spec().views["topics"]
+    view = legacy_topics_spec().views["topics"]
     query = QueryDifferentiator(
         rules=DifferentialRules(grouped_agg_rule="changed-aware"),
     ).differentiate(view)
@@ -2275,7 +2365,7 @@ def test_changed_aware_grouped_agg_execution_keeps_old_only_groups() -> None:
 
 
 def test_join_map_grouped_agg_execution_keeps_untouched_groups_without_lm() -> None:
-    view = am.ClaudeMemory.spec().views["topics"]
+    view = legacy_topics_spec().views["topics"]
     query = QueryDifferentiator(
         rules=DifferentialRules(grouped_agg_rule="rule-join-map"),
     ).differentiate(view)
@@ -2305,6 +2395,7 @@ def test_join_map_merges_multiple_changed_groups_into_one_selected_target(
 
     log = am.Log({"name": "Name.", "body": "Body."})
     view = log.sem_groupby(
+        membership=None,
         input_cols=["name"],
         instruction="Rows with {name} refer to the same entity.",
     ).sem_agg(
@@ -2408,7 +2499,7 @@ def test_differential_rules_reject_unknown_grouped_agg_strategy() -> None:
 
 
 def test_claude_topics_join_map_candidate_builder_rewrites_placeholders() -> None:
-    view = am.ClaudeMemory.spec().views["topics"]
+    view = legacy_topics_spec().views["topics"]
     current_view = QueryExpr(
         op="materialized_view",
         params={"name": "topics", "columns": ("name", "description", "type", "body")},
@@ -6848,88 +6939,12 @@ def test_sem_groupby_pairwise_default_can_be_overridden(
     assert captured["default"] is True
 
 
-def test_sem_groupby_declared_labels_assign_label_column_and_group_ids(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = pd.DataFrame(
-        {
-            "title": ["Fast storage", "Transformer evals"],
-            "abstract": ["Database cache design.", "Model benchmark study."],
-        }
-    )
-
-    class Executor:
-        def __init__(self, obj: pd.DataFrame) -> None:
-            self.obj = obj
-
-        def __call__(self, **kwargs: Any) -> StructuredGenerationResult:
-            assert kwargs["input_cols"] == ("title", "abstract")
-            assert kwargs["output_cols"] == (ColumnSpec("_label", "One of: systems, ml."),)
-            assert "Do not invent labels" in kwargs["instruction"]
-            return StructuredGenerationResult(
-                parsed_outputs=[{"_label": "systems"}, {"_label": "ml"}],
-                raw_outputs=['{"_label":"systems"}', '{"_label":"ml"}'],
-                explanations=[None, None],
-            )
-
-    monkeypatch.setattr(sem_groupby_module, "StructuredLMExecutor", Executor)
-
-    result = assign_declared_labels(
-        source,
-        input_cols=("title", "abstract"),
-        labels=(
-            ColumnSpec("systems", "Systems and databases."),
-            ColumnSpec("ml", "Machine learning."),
-        ),
-        label_col="_label",
-        instruction="Assign each paper to the best matching research area.",
-    )
-
-    assert list(result["_label"]) == ["systems", "ml"]
-    assert list(result[GROUP_ID_COLUMN]) == [0, 1]
-    assert result.attrs["agent_memory_groupby_labels"] == ("systems", "ml")
-    assert result.attrs["agent_memory_groupby_label_col"] == "_label"
-
-
-def test_sem_groupby_declared_labels_reject_invalid_label(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = pd.DataFrame({"title": ["Unknown paper"]})
-
-    class Executor:
-        def __init__(self, obj: pd.DataFrame) -> None:
-            self.obj = obj
-
-        def __call__(self, **kwargs: Any) -> StructuredGenerationResult:
-            return StructuredGenerationResult(
-                parsed_outputs=[{"_label": "other"}],
-                raw_outputs=['{"_label":"other"}'],
-                explanations=[None],
-            )
-
-    monkeypatch.setattr(sem_groupby_module, "StructuredLMExecutor", Executor)
-
-    with pytest.raises(ValueError, match="declare an 'other' label explicitly"):
-        assign_declared_labels(
-            source,
-            input_cols=("title",),
-            labels=(ColumnSpec("systems", "Systems and databases."),),
-            label_col="_label",
-            instruction="Assign each paper to the best matching research area.",
-        )
-
-
-def test_sem_groupby_declared_labels_reject_label_col_collision() -> None:
-    source = pd.DataFrame({"title": ["Fast storage"], "_label": ["existing"]})
-
-    with pytest.raises(ValueError, match="already exists"):
-        assign_declared_labels(
-            source,
-            input_cols=("title",),
-            labels=(ColumnSpec("systems", "Systems and databases."),),
-            label_col="_label",
-            instruction="Assign each paper to the best matching research area.",
-        )
+@pytest.mark.parametrize(
+    "name",
+    ["assign_declared_labels", "labeled_groupby_instruction", "validate_label_col"],
+)
+def test_sem_groupby_declared_label_helpers_are_removed(name: str) -> None:
+    assert not hasattr(sem_groupby_module, name)
 
 
 def test_sem_agg_resolves_input_columns_and_builds_structured_instruction() -> None:
@@ -8304,6 +8319,7 @@ def test_sem_groupby_sem_agg_real_lotus_e2e() -> None:
     source = Relation(QueryExpr(op="materialized_view", params={"name": "source"}))
     query = (
         source.sem_groupby(
+            membership=None,
             input_cols=["name", "description"],
             instruction="Rows refer to the same durable topic when their {name} and {description} describe the same memory.",
         )

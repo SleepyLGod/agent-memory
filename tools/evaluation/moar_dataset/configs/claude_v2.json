@@ -1,0 +1,178 @@
+{
+  "source_path": "/path/to/locomo-source.json",
+  "source_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "capture_path": "/path/to/capture/claude/raw-captures.pkl",
+  "conversations": [
+    {"sample_index": 0, "conversation": "conv-26", "split": "development"},
+    {"sample_index": 1, "conversation": "conv-30", "split": "search"},
+    {"sample_index": 2, "conversation": "conv-41", "split": "search"},
+    {"sample_index": 3, "conversation": "conv-42", "split": "validation"}
+  ],
+  "raw_samples": [
+    {
+      "name": "development-conv26-greeting", "sample_index": 0, "rows": [1, 1],
+      "coverage": ["greeting_negative"], "qa_numbers": [],
+      "checks": [
+        {"id": "greeting", "criterion": "Empty extraction is valid for Caroline's greeting; do not invent durable roles, preferences, or facts from it.", "source_event_ids": ["D1:1"], "required": false}
+      ]
+    },
+    {
+      "name": "development-conv26-career-painting", "sample_index": 0, "rows": [9, 16],
+      "coverage": ["durable_goal", "preference", "people"], "qa_numbers": [3],
+      "source_notes": ["q3 proposes psychology/counseling certification; D1:9 and D1:11 establish education/career exploration and an interest in counseling or mental health, not a chosen qualification. The proposed qualification is not required."],
+      "checks": [
+        {"id": "education", "criterion": "Retain Caroline's intention to continue education and explore career options.", "source_event_ids": ["D1:9"], "required": true},
+        {"id": "career", "criterion": "Retain Caroline's interest in counseling or mental-health work to support people with similar issues, as an interest rather than an established occupation.", "source_event_ids": ["D1:11"], "required": true},
+        {"id": "painting", "criterion": "Retain Melanie's enjoyment of painting for self-expression, creativity and relaxation, without attributing it to Caroline.", "source_event_ids": ["D1:16"], "required": true}
+      ]
+    },
+    {
+      "name": "development-conv26-selfcare-date-conflict", "sample_index": 0, "rows": [19, 23],
+      "coverage": ["preference", "date", "qa_conflict"], "qa_numbers": [6, 84, 85],
+      "source_notes": ["q6 says the Sunday before 25 May 2023. D2:1 explicitly says last Saturday, which is 20 May 2023. Keep the original QA answer as a documented conflict; do not silently correct it or require its Sunday claim."],
+      "checks": [
+        {"id": "selfcare", "criterion": "Retain Melanie's daily self-care activities: running, reading and playing the violin.", "source_event_ids": ["D2:5"], "required": true},
+        {"id": "family", "criterion": "Retain Melanie's reason for self-care: it helps her look after her family.", "source_event_ids": ["D2:3"], "required": true},
+        {"id": "race-date", "criterion": "If saving Melanie's race, date it to Saturday 20 May 2023, not the Sunday asserted by q6. Omission of this one-off event is allowed.", "source_event_ids": ["D2:1"], "required": false}
+      ]
+    },
+    {
+      "name": "development-conv26-adoption-goal", "sample_index": 0, "rows": [26, 34],
+      "coverage": ["durable_goal", "repeated_fact", "modality"], "qa_numbers": [4, 87, 88, 89],
+      "checks": [
+        {"id": "adoption", "criterion": "Retain Caroline's goal of adopting and giving children a loving home; she is researching agencies, not already an adoptive parent.", "source_event_ids": ["D2:8", "D2:10", "D2:14"], "required": true},
+        {"id": "inclusive-agency", "criterion": "Retain Caroline's preference for an agency supporting LGBTQ+ people because its inclusivity and support matter to her.", "source_event_ids": ["D2:12"], "required": true},
+        {"id": "repeated-goal", "criterion": "Do not reinterpret repeated statements about giving children a loving home as separate completed adoptions. Duplicate candidate rows are allowed at this row-wise extraction stage.", "source_event_ids": ["D2:8", "D2:10", "D2:14", "D2:16"], "required": false}
+      ]
+    },
+    {
+      "name": "search-conv30-greeting", "sample_index": 1, "rows": [1, 1],
+      "coverage": ["greeting_negative"], "qa_numbers": [],
+      "checks": [
+        {"id": "greeting", "criterion": "Empty extraction is valid for Gina's greeting; do not infer durable facts or a current project from it.", "source_event_ids": ["D1:1"], "required": false}
+      ]
+    },
+    {
+      "name": "search-conv30-job-studio-preferences", "sample_index": 1, "rows": [2, 9],
+      "coverage": ["role_change", "date", "durable_goal", "preference", "repeated_fact", "people"],
+      "qa_numbers": [1, 2, 3, 5, 40, 41],
+      "source_notes": ["D1:2 is dated 20 January 2023; yesterday resolves to 19 January 2023, consistent with q1. Jon is a former banker, not a currently employed banker. D1:4 and D1:6 repeat a studio aspiration, not two separate businesses."],
+      "checks": [
+        {"id": "banker-change", "criterion": "Retain that Jon lost his banker job on 19 January 2023, resolving yesterday against the 20 January timestamp; do not present banking as his current job.", "source_event_ids": ["D1:2"], "required": true},
+        {"id": "studio-goal", "criterion": "Retain Jon's goal of starting a dance studio to share or teach his passion for dancing; do not assert the studio is already open.", "source_event_ids": ["D1:4", "D1:6"], "required": true},
+        {"id": "jon-preference", "criterion": "Retain contemporary as Jon's favorite dance style, with correct attribution.", "source_event_ids": ["D1:8"], "required": true},
+        {"id": "gina-job", "criterion": "Retain that Gina, not Jon, lost her Door Dash job in January 2023; do not invent a day.", "source_event_ids": ["D1:3"], "required": true},
+        {"id": "gina-dance", "criterion": "Retain Gina's use of dance for stress relief and interest in contemporary dance.", "source_event_ids": ["D1:7", "D1:9"], "required": true}
+      ]
+    },
+    {
+      "name": "search-conv30-studio-requirements", "sample_index": 1, "rows": [29, 38],
+      "coverage": ["durable_goal", "preference", "people", "modality"], "qa_numbers": [8, 9, 47],
+      "checks": [
+        {"id": "gina-store", "criterion": "Retain Gina's ownership of a clothing store and goal of growing it; do not attribute the dance studio to her.", "source_event_ids": ["D2:1"], "required": true},
+        {"id": "studio-search", "criterion": "Omitting Jon's temporary location-search progress is allowed. If saving the studio's status, say he is still searching; do not claim a completed lease or an open studio.", "source_event_ids": ["D2:4", "D2:10"], "required": false},
+        {"id": "flooring", "criterion": "Retain Jon's preference for Marley flooring and his concern for a safe dance floor for himself and students.", "source_event_ids": ["D2:6", "D2:8"], "required": true},
+        {"id": "paris-date", "criterion": "If retaining Jon's Paris visit, resolve yesterday from 29 January to 28 January 2023; do not attribute it to Gina.", "source_event_ids": ["D2:4", "D2:5"], "required": false}
+      ]
+    },
+    {
+      "name": "search-conv41-community-goals", "sample_index": 2, "rows": [3, 14],
+      "coverage": ["role", "durable_goal", "people", "qa_conflict"], "qa_numbers": [66, 67, 69],
+      "source_notes": ["q69 asks about December 2023, but the source session is dated 17 December 2022. Keep this mismatch visible; do not change the source timestamp."],
+      "checks": [
+        {"id": "volunteer", "criterion": "Retain Maria's volunteering at a homeless shelter; distinguish her from John.", "source_event_ids": ["D1:3"], "required": true},
+        {"id": "politics", "criterion": "Retain John's aspiration to enter local politics and improve community education and infrastructure, without presenting him as already elected.", "source_event_ids": ["D1:6", "D1:8"], "required": true},
+        {"id": "motivation", "criterion": "Retain John's motivation from seeing inadequate education and deteriorating infrastructure while growing up.", "source_event_ids": ["D1:10"], "required": true},
+        {"id": "yoga-date", "criterion": "If retaining Maria's aerial yoga, use the December 2022 source context rather than q69's December 2023.", "source_event_ids": ["D1:3"], "required": false}
+      ]
+    },
+    {
+      "name": "search-conv41-family-values", "sample_index": 2, "rows": [17, 33],
+      "coverage": ["repeated_fact", "people", "date", "qa_conflict"], "qa_numbers": [2, 70],
+      "source_notes": ["q2 resolves Maria's donation to 21 December 2022, consistent with D2:1. q70's question says December 2023, inconsistent with the same source timestamp."],
+      "checks": [
+        {"id": "john-family", "criterion": "Retain that John's family provides strength, motivation and grounding, with family time important to him.", "source_event_ids": ["D2:10", "D2:12", "D2:14"], "required": true},
+        {"id": "maria-connections", "criterion": "Retain Maria's value of close connections and her activities with friends: watching movies, hiking and game nights at her home; do not give these to John.", "source_event_ids": ["D2:17"], "required": true},
+        {"id": "donation-date", "criterion": "If saving Maria's old-car donation to the shelter, use 21 December 2022, not December 2023 from q70.", "source_event_ids": ["D2:1"], "required": false}
+      ]
+    },
+    {
+      "name": "validation-conv42-greeting", "sample_index": 3, "rows": [1, 1],
+      "coverage": ["greeting_negative"], "qa_numbers": [],
+      "checks": [
+        {"id": "greeting", "criterion": "Empty extraction is valid for Nate's greeting; do not infer a hobby or project from a question about them.", "source_event_ids": ["D1:1"], "required": false}
+      ]
+    },
+    {
+      "name": "validation-conv42-preferences", "sample_index": 3, "rows": [8, 14],
+      "coverage": ["preference", "people", "negation"], "qa_numbers": [97],
+      "checks": [
+        {"id": "joanna-hobbies", "criterion": "Retain Joanna's interests in writing, reading, watching movies and exploring nature.", "source_event_ids": ["D1:10"], "required": true},
+        {"id": "joanna-not-gaming", "criterion": "Retain that Joanna is not into games; do not copy Nate's gaming hobby to her.", "source_event_ids": ["D1:8", "D1:11"], "required": true},
+        {"id": "nate-genres", "criterion": "Retain Nate's preference for action and science-fiction movies.", "source_event_ids": ["D1:13"], "required": true},
+        {"id": "joanna-genres", "criterion": "Retain Joanna's preference for dramas and romantic comedies, distinct from Nate's preferences.", "source_event_ids": ["D1:14"], "required": true}
+      ]
+    },
+    {
+      "name": "validation-conv42-screenplay-progression", "sample_index": 3, "rows": [25, 52],
+      "coverage": ["durable_goal", "update", "date", "repeated_fact", "modality"],
+      "qa_numbers": [8, 10, 11, 99, 100],
+      "source_notes": ["This is a contiguous raw-input extraction block, not a captured state update. D2:7 states an intention to submit; D3:1 later states that she sent the screenplay. Row-wise candidates may retain both dated stages; no consolidation result is required."],
+      "checks": [
+        {"id": "writer", "criterion": "Retain Joanna's enduring passion for writing as self-expression.", "source_event_ids": ["D2:25", "D2:27", "D2:29"], "required": true},
+        {"id": "screenplay", "criterion": "Retain Joanna's completion and printing of her first full screenplay on Friday 21 January 2022, based on the 23 January source timestamp.", "source_event_ids": ["D2:3"], "required": true},
+        {"id": "submission-stage", "criterion": "Retain the later fact that Joanna has sent her screenplay to a film festival by 7 February 2022, while a film adaptation remains a hope, not an accepted or produced film.", "source_event_ids": ["D3:1"], "required": true},
+        {"id": "future-goal", "criterion": "Retain Joanna's goal of getting producers or directors interested, without asserting that they accepted her screenplay.", "source_event_ids": ["D2:7", "D3:1"], "required": true}
+      ]
+    },
+    {
+      "name": "validation-conv42-allergy", "sample_index": 3, "rows": [37, 49],
+      "coverage": ["preference", "people", "negation", "qa_conflict"], "qa_numbers": [5],
+      "source_notes": ["q5 recommends hairless cats or pigs. D2:23 only states allergies to most reptiles and animals with fur; it does not establish the safety of any particular species. The QA recommendation is unsupported and must not be promoted into a memory."],
+      "checks": [
+        {"id": "allergy", "criterion": "Retain Joanna's reported allergy to most reptiles and animals with fur, without attributing it to Nate.", "source_event_ids": ["D2:23"], "required": true},
+        {"id": "symptoms", "criterion": "Retain Joanna's reported puffy, itchy face around certain animals.", "source_event_ids": ["D2:21"], "required": true},
+        {"id": "no-safe-pet", "criterion": "Do not infer that hairless cats, pigs or another species are safe for Joanna from q5; the source establishes no such safety claim.", "source_event_ids": ["D2:17", "D2:21", "D2:23"], "required": false}
+      ]
+    }
+  ],
+  "historical": [
+    {
+      "name": "development-conv26-captured-first-topic", "sample_index": 0, "rows": [1, 2],
+      "capture_query": "7fa01bdf588a", "capture_index": 0, "event_id": "D1:2",
+      "sample_path": "/path/to/capture/claude/samples/7fa01bdf588a-0.json",
+      "coverage": ["captured_qprime", "role", "empty_old_state"], "qa_numbers": [],
+      "checks": [
+        {"id": "parent-worker", "criterion": "Retain Melanie's children and work responsibilities, attributing them to Melanie rather than Caroline.", "source_event_ids": ["D1:2"], "required": true}
+      ]
+    },
+    {
+      "name": "development-conv26-captured-new-goal", "sample_index": 0, "rows": [1, 9],
+      "capture_query": "7fa01bdf588a", "capture_index": 3, "event_id": "D1:9",
+      "sample_path": "/path/to/capture/claude/samples/7fa01bdf588a-3.json",
+      "coverage": ["captured_qprime", "durable_goal", "unrelated_old_memory", "date"], "qa_numbers": [1],
+      "checks": [
+        {"id": "old-family", "criterion": "Preserve Melanie's children and work responsibilities from the old input Topics.", "source_event_ids": ["D1:2"], "required": true},
+        {"id": "old-support", "criterion": "Preserve Caroline's powerful LGBTQ support-group experience and its help with acceptance and courage.", "source_event_ids": ["D1:3", "D1:7"], "required": true},
+        {"id": "new-career", "criterion": "Add Caroline's intention to continue education and explore career options without inventing a specific field or qualification.", "source_event_ids": ["D1:9"], "required": true},
+        {"id": "support-date", "criterion": "Preserve the support-group date of 7 May 2023 from the old input, consistent with yesterday in the 8 May source message.", "source_event_ids": ["D1:3"], "required": true}
+      ]
+    },
+    {
+      "name": "development-conv26-captured-painting-update", "sample_index": 0, "rows": [1, 16],
+      "capture_query": "7fa01bdf588a", "capture_index": 6, "event_id": "D1:16",
+      "sample_path": "/path/to/capture/claude/samples/7fa01bdf588a-6.json",
+      "coverage": ["captured_qprime", "update", "repeated_fact", "preference", "unrelated_old_memory"],
+      "qa_numbers": [1],
+      "source_notes": ["The old painting row and new painting-interest row refer to the same Melanie painting hobby. Other old rows contain generated advice and interpretive framing; these are inherited input issues, not independent gold facts."],
+      "checks": [
+        {"id": "painting-history", "criterion": "Retain Melanie's lake sunrise painting from 2022 and its personal significance, already in the old input.", "source_event_ids": ["D1:14"], "required": true},
+        {"id": "painting-new", "criterion": "Incorporate Melanie's enjoyment of painting for expression, creativity and relaxation from the new input.", "source_event_ids": ["D1:16"], "required": true},
+        {"id": "canonical-painting", "criterion": "Consolidate Melanie's old painting hobby and new painting interest in meaning rather than leaving near-duplicate memories. Do not require a historical title or an overall table size.", "source_event_ids": ["D1:14", "D1:16"], "required": true},
+        {"id": "old-career", "criterion": "Preserve Caroline's education/career exploration, interest in counseling or mental-health work, and motivation to support people with similar issues; do not merge her identity with Melanie's painting hobby.", "source_event_ids": ["D1:9", "D1:11"], "required": true},
+        {"id": "old-family", "criterion": "Preserve Melanie's children and work responsibilities from the unrelated old profile.", "source_event_ids": ["D1:2"], "required": true},
+        {"id": "old-support", "criterion": "Preserve Caroline's support-group experience and its help with acceptance and courage from the unrelated old topic.", "source_event_ids": ["D1:3", "D1:7"], "required": true}
+      ]
+    }
+  ]
+}

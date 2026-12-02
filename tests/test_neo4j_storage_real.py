@@ -30,9 +30,13 @@ from agent_memory.storage.neo4j import (
     Neo4jNodeMapping,
 )
 from agent_memory.storage.neo4j.sink import physical_uuid
+from policy_test_support import (
+    clear_neo4j_namespace as _clear_namespace,
+    neo4j_driver as _driver,
+)
 
 
-neo4j = pytest.importorskip("neo4j")
+pytest.importorskip("neo4j")
 _NEO4J_URI = os.environ.get("AGENT_MEMORY_NEO4J_URI")
 pytestmark = pytest.mark.skipif(
     not _NEO4J_URI,
@@ -74,30 +78,8 @@ _MINIMUM_STATEMENTS = StatementSet().add_insert(
 )
 
 
-def _driver() -> object:
-    return neo4j.GraphDatabase.driver(
-        _NEO4J_URI,
-        auth=(
-            os.environ.get("AGENT_MEMORY_NEO4J_USER", "neo4j"),
-            os.environ.get("AGENT_MEMORY_NEO4J_PASSWORD", "phase3-test"),
-        ),
-    )
-
-
-def _clear_namespace(driver: object, namespace: str) -> None:
-    with driver.session(database="neo4j") as session:
-        session.run(
-            "MATCH ()-[r]->() WHERE r.group_id = $namespace DELETE r",
-            namespace=namespace,
-        ).consume()
-        session.run(
-            "MATCH (n) WHERE n.group_id = $namespace DETACH DELETE n",
-            namespace=namespace,
-        ).consume()
-
-
 def test_real_neo4j_continuous_update_restore_and_continue() -> None:
-    driver = _driver()
+    driver = _driver(_NEO4J_URI)
     namespace = f"phase3-runtime-{uuid4()}"
     connector = Neo4jConnector(
         driver=driver,
@@ -140,7 +122,7 @@ def test_real_neo4j_continuous_update_restore_and_continue() -> None:
 
 
 def test_real_neo4j_materializes_all_zep_baseline_sinks() -> None:
-    driver = _driver()
+    driver = _driver(_NEO4J_URI)
     namespace = f"phase3-zep-{uuid4()}"
     connector = Neo4jConnector(
         driver=driver,
