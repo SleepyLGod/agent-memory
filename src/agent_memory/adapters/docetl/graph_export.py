@@ -9,6 +9,7 @@ import json
 from typing import Any
 
 from agent_memory.adapters import algebraic_aggregates
+from agent_memory.adapters.stateful import finalize_stateful
 from agent_memory.policy.aggregates import (
     ArrayAggregateSpec,
     AvgAggregateSpec,
@@ -25,7 +26,7 @@ from agent_memory.runtime.window import WINDOW_SOURCE_INPUT
 from . import relational
 from .columns import declared_outputs, selected_inputs
 from .context import DocetlExecutionContext
-from .grouping import GROUP_ID_COLUMN, build_group_filter, build_reduce_config, label_map_query
+from .grouping import GROUP_ID_COLUMN, build_group_filter, build_reduce_config
 from .moar_calls import validate_parameters
 from .prompt import compared_columns
 from .sem_filter import build_filter_config
@@ -48,6 +49,7 @@ RELATIONAL_STEPS.update(
     aggregate_state=algebraic_aggregates.execute_aggregate_state,
     aggregate_state_update=algebraic_aggregates.execute_aggregate_state_update,
     aggregate_finalize=algebraic_aggregates.execute_aggregate_finalize,
+    semantic_stateful_finalize=finalize_stateful,
 )
 
 LOCAL_AGGREGATES = {
@@ -112,7 +114,8 @@ def bind_pipeline_parameters(config: dict, parameters: Mapping[str, Any]) -> dic
 
 def _export_op_defaults(context: DocetlExecutionContext) -> dict:
     defaults = context.with_op_defaults({})
-    validate_parameters(context.model, defaults.get("litellm_completion_kwargs", {}))
+    validate_parameters(context.model, defaults.get("litellm_completion_kwargs", {}),
+                        model_deployments=context.config.model_deployments)
     return defaults
 
 
@@ -167,6 +170,84 @@ def export_pipeline(
         return step(spec, {"source": payload}), {"key": key, "outputs": [c.name for c in declared]}
 
     def emit(q: QueryExpr, env: dict[str, str]) -> str:
+        if q.op in {"semantic_composable_update", "semantic_stateful_update"}:
+            from agent_memory.adapters.composable import aggregate_tasks
+            from agent_memory.adapters.stateful import state_contract
+            from agent_memory.maintenance import maintenance_target
+            from agent_memory.planner.serialization import stable_value
+            from .maintenance import previous_reduce_config, schema_map_config
+            from .maintenance_graph import plan_config
+
+            target = q.inputs[0]
+            parent, previous = q.params["parent"], q.params["previous"]
+            source_columns = list(output_columns(target.inputs[0]))
+            stateful = q.op == "semantic_stateful_update"
+            schemas_by_input = {
+                parent: source_columns, parent + "__inserted": source_columns,
+                parent + "__retracted": source_columns,
+                previous: list(q.params["columns"] if stateful else output_columns(target)),
+            }
+            ports = {name: env.get(name, name) for name in schemas_by_input}
+            if target.op == "sem_groupby":
+                ports["__group_generation"] = "__group_generation"
+            reserved.update(ports)
+            for name, ref in ports.items():
+                if name not in env:
+                    datasets.setdefault(ref, {"type": "memory", "path": []})
+            common = {"plan": plan_config(q)}
+            if stateful:
+                prepared = rows("prepare_state", ports, schemas=schemas_by_input, **common)
+                answers = {"prepared": prepared}
+                for slot, config in enumerate(q.params["plans"]):
+                    task = maintenance_target(target, slot)
+                    schema, requirements = state_contract(task, stable_value(config["state_schema"]))
+                    payload = rows("state_inputs", {"prepared": prepared}, slot=slot, **common)
+                    spec = schema_map_config(str(task.params["instruction"]), requirements, schema)
+                    answers[f"answers_{slot}"] = step({**spec, "type": "am_map"}, {"source": payload})
+                return rows("publish_state", answers, **common)
+            if target.op == "sem_groupby":
+                from agent_memory.adapters.composable import matching_columns
+                from .maintenance import membership_schema
+
+                prepared = rows("prepare_groups", ports, schemas=schemas_by_input, **common)
+                payload = rows("group_membership_inputs", {"prepared": prepared}, **common)
+                spec = schema_map_config(
+                    "Group the input records according to this criterion:\n" + str(target.params["instruction"]),
+                    "", membership_schema(),
+                )
+                spec["prompt"] += "\n{{ input.constraints }}"
+                memberships = step({**spec, "type": "am_map"}, {"source": payload})
+                selected = list(target.params["input_cols"])
+                scope_key = "__am_partition"
+                while scope_key in selected:
+                    scope_key += "_"
+                tables = {
+                    side: rows("group_join_inputs", {"prepared": prepared}, side=side, scope_key=scope_key, **common)
+                    for side in ("left", "right")
+                }
+                ids = matching_columns([*selected, scope_key])
+                join = QueryExpr("sem_join", tuple(
+                    QueryExpr("materialized_view", params={"name": side, "columns": (*selected, scope_key)})
+                    for side in ("left", "right")
+                ), {
+                    "instruction": target.params["join_instruction"], "on": (scope_key,),
+                    "how": "left", "k": 1 if target.params["membership"] == "single" else None,
+                    "id_columns": ids,
+                })
+                matches = emit(join, tables)
+                return rows("publish_groups", {
+                    "prepared": prepared, "answers": memberships, "matches": matches, **tables,
+                }, id_columns=ids, join_columns=list(output_columns(join)), **common)
+            prepared = rows("prepare_aggregate", ports, schemas=schemas_by_input, **common)
+            answers = {"prepared": prepared}
+            reductions = []
+            for slot, task in enumerate(aggregate_tasks(target)):
+                spec, key = previous_reduce_config(task)
+                payload = rows("previous_reduce_inputs", {"prepared": prepared}, slot=slot, key=key, **common)
+                port = f"answers_{slot}"
+                answers[port] = step(spec, {"source": payload})
+                reductions.append({"port": port, "key": key, "outputs": [col.name for col in task.params["output_cols"]]})
+            return rows("publish_aggregate", answers, reductions=reductions, **common)
         if q.op == "window_source":
             datasets.setdefault(WINDOW_SOURCE_INPUT, {"type": "memory", "path": []})
             return WINDOW_SOURCE_INPUT
@@ -257,22 +338,27 @@ def export_pipeline(
                 **({"ordinal_col": q.params.get("ordinal_col")} if flat else {}),
             )
         if q.op == "sem_groupby":
+            if q.params.get("independent"):
+                from agent_memory.adapters.membership import membership_constraints
+                from .maintenance import membership_schema, schema_map_config
+
+                prepared = rows(
+                    "membership_inputs", {"source": parents[0]},
+                    params=q.params, columns=schemas[0],
+                )
+                spec = schema_map_config(
+                    "Group the input records according to this criterion:\n" + str(q.params["instruction"]),
+                    membership_constraints(q), membership_schema(),
+                )
+                answers = step({**spec, "type": "am_map"}, {"source": prepared})
+                return rows(
+                    "publish_memberships", {"source": parents[0], "answers": answers},
+                    params=q.params, columns=schemas[0],
+                )
             if q.params.get("membership") not in (None, "exclusive"):
                 raise NotImplementedError("export supports only exclusive grouping")
             if GROUP_ID_COLUMN in schemas[0]:
                 raise ValueError("reserved group column in input")
-            if labels := q.params.get("labels"):
-                mapping = label_map_query(q, schemas[0])
-                selected = mapping.params["input_cols"]
-                source = parents[0]
-                projected = rows("map_inputs", {"source": source}, columns=selected, selected=selected)
-                answers = step(build_map_config(mapping, columns=selected), {"source": projected})
-                return rows(
-                    "label_membership", {"source": source, "answers": answers},
-                    columns=schemas[0], selected=selected, labels=[label.name for label in labels],
-                    label_col=mapping.params["output_cols"][0].name,
-                    partitions=q.params.get("partition_by", ()),
-                )
             members = rows(
                 "representatives",
                 {"source": parents[0]},
@@ -292,9 +378,7 @@ def export_pipeline(
         if q.op in {"sem_agg", "agg"} and not local_specs:
             child = q.inputs[0]
             keys = list(child.params["keys"]) if child.op == "group_by" else []
-            semantic = child.op == "sem_groupby"
-            if semantic and child.params.get("labels"):
-                schemas[0].append(child.params.get("label_col", "_label"))
+            semantic = child.op == "sem_groupby" and not child.params.get("independent")
             extra = {"published": list(output_columns(q))}
             if q.op == "agg":
                 aggs = q.params["aggregates"]

@@ -309,9 +309,9 @@ def test_p2_registry_has_all_bounded_strategies() -> None:
     }
 
 
-@pytest.mark.parametrize("bad_second", [False, True])
+@pytest.mark.parametrize("aggregate,bad_second", [(True, False), (True, True), (False, False)])
 def test_parallel_subtasks_each_answer_every_row(
-    tmp_path: Path, bad_second: bool
+    tmp_path: Path, aggregate: bool, bad_second: bool
 ) -> None:
     from agent_memory import Log
 
@@ -353,7 +353,7 @@ def test_parallel_subtasks_each_answer_every_row(
                     "output_keys": ["detail"],
                 },
             ],
-            "aggregation_prompt": "Use {{ input.subtask_1_output }} and {{ input.subtask_2_output }}",
+            "aggregation_prompt": "Use {{ input.subtask_1_output }} and {{ input.subtask_2_output }}" if aggregate else "",
         }
         with (
             patch(
@@ -380,7 +380,7 @@ def test_parallel_subtasks_each_answer_every_row(
             audit = json.loads(
                 Path(candidate.result_path).with_suffix(".cost.json").read_text()
             )
-            assert len(audit["calls"]) == 6
+            assert len(audit["calls"]) == (6 if aggregate else 4)
             assert all(
                 call["model"] == "openai/canned-model" for call in audit["calls"]
             )
@@ -790,12 +790,12 @@ def test_multiround_native_search_uses_current_candidate(
 
 
 @pytest.mark.parametrize(
-    "problem", ["code", "missing_aggregation", "unknown_model", "lost_variable"]
+    "problem", ["code", "missing_fields", "unknown_model", "lost_variable"]
 )
 def test_unsafe_native_proposals_are_rejected(tmp_path: Path, problem: str) -> None:
     strategy = {
         "code": "cascade_filtering",
-        "missing_aggregation": "isolating_subtasks",
+        "missing_fields": "isolating_subtasks",
         "unknown_model": "doc_summarization",
         "lost_variable": "clarify_instructions",
     }[problem]
@@ -827,8 +827,9 @@ def test_unsafe_native_proposals_are_rejected(tmp_path: Path, problem: str) -> N
                     "reasoning": "test",
                 }
             ]
-        elif problem == "missing_aggregation":
+        elif problem == "missing_fields":
             payload["aggregation_prompt"] = ""
+            payload["subtasks"][0]["output_keys"] = ["wrong_field"]
         elif problem == "unknown_model":
             payload["model"] = "unknown-provider/unknown-model"
         else:

@@ -11,7 +11,6 @@ import pandas as pd
 from agent_memory.adapters.frame_values import exact_series
 from agent_memory.adapters.group_keys import (
     UnionFind,
-    labeled_groupby_instruction,
     lower_pairwise_grouping_instruction,
 )
 from agent_memory.policy.logical import ColumnSpec, QueryExpr
@@ -22,8 +21,7 @@ from agent_memory.runtime.window import over_frames
 from .columns import describe_outputs, scalar_schema
 from .context import DocetlExecutionContext
 from .prompt import _string_literal, _verbatim, render_prompt
-from .reserved import INDEX_KEY, KEEP_KEY, reject_reserved
-from .sem_map import map_frame
+from .reserved import INDEX_KEY, KEEP_KEY
 from .specs import op_config
 from .strict import strict_filter
 
@@ -34,12 +32,18 @@ GROUP_ID_COLUMN = "_agent_memory_group_id"
 
 def _groups_for_aggregate(
     source: pd.DataFrame,
+    carrier: QueryExpr | None = None,
 ) -> list[tuple[dict[str, Any], pd.DataFrame]]:
     """Return grouped frames plus the key values an aggregate output row must preserve.
 
     Keys are public for relational groups; only partition keys are public for semantic groups.
     """
 
+    if carrier is not None:
+        if carrier.op == "group_by":
+            return _groups_by_keys(source, carrier.params["keys"])
+        if carrier.op != "sem_groupby" or carrier.params.get("independent"):
+            return [({}, source.reset_index(drop=True).copy())]
     keys = tuple(str(key) for key in source.attrs.get("agent_memory_groupby_keys", ()))
     if keys:
         return _groups_by_keys(source, keys)
@@ -85,6 +89,10 @@ def execute_groupby(
     context: DocetlExecutionContext,
 ) -> pd.DataFrame:
     """Assign exclusive groups to every occurrence, independently per partition."""
+    if q.params.get("independent"):
+        from .maintenance import execute_memberships
+
+        return execute_memberships(q, execute(q.inputs[0], inputs), context)
     if q.params.get("membership") not in (None, "exclusive"):
         raise NotImplementedError("DocETL supports only non-overlapping sem_groupby")
     frame = execute(q.inputs[0], inputs).copy()
@@ -93,8 +101,6 @@ def execute_groupby(
     frame.loc[:, [*cols, *partitions]]  # Validate even for empty inputs.
     if GROUP_ID_COLUMN in frame:
         raise ValueError(f"reserved grouping column: {GROUP_ID_COLUMN}")
-    if q.params.get("labels"):
-        return _group_by_label(q, frame, cols, partitions, context)
     spec = build_group_filter(q)
     ids = [0] * len(frame)
     next_group = 0
@@ -157,67 +163,6 @@ def group_representatives(frame: pd.DataFrame, cols: Sequence[str]) -> tuple[lis
     return representatives, members
 
 
-def label_map_query(q: QueryExpr, source_columns: Iterable[str]) -> QueryExpr:
-    """Build the ordinary Map query for one declared label per occurrence."""
-    labels = tuple(q.params["labels"])
-    names = tuple(label.name for label in labels)
-    label_col = str(q.params.get("label_col", "_label"))
-    if not label_col or label_col in source_columns or label_col == GROUP_ID_COLUMN:
-        raise ValueError(f"sem_groupby cannot write label column {label_col!r}")
-    reject_reserved([label_col])
-    if len(names) != len(set(names)):
-        raise ValueError("sem_groupby labels must be unique")
-    return QueryExpr(
-        "sem_map", q.inputs, {
-            "input_cols": q.params["input_cols"],
-            "output_cols": (ColumnSpec(label_col),),
-            "instruction": labeled_groupby_instruction(q.params["instruction"], labels, label_col),
-        },
-    )
-
-
-def _group_by_label(
-    q: QueryExpr, frame: pd.DataFrame, cols: Sequence[str],
-    partitions: tuple[str, ...], context: DocetlExecutionContext,
-) -> pd.DataFrame:
-    mapping = label_map_query(q, frame.columns)
-    label_col = mapping.params["output_cols"][0].name
-    evidence = frame.loc[:, list(cols)].reset_index(drop=True)
-    answers = (pd.Series(dtype=object) if frame.empty
-               else map_frame(mapping, evidence, context)[label_col])
-    return assign_label_groups(frame, answers, label_col,
-                               tuple(label.name for label in q.params["labels"]), cols, partitions)
-
-
-def assign_label_groups(
-    frame: pd.DataFrame, answers: pd.Series, label_col: str, names: Sequence[str],
-    cols: Sequence[str], partitions: Sequence[str],
-) -> pd.DataFrame:
-    """Attach checked Map answers by source position and number groups within partitions."""
-    frame[label_col] = (answers.reindex(range(len(frame))).tolist() if len(frame)
-                        else pd.Series(index=frame.index, dtype=object))
-    codes = frame[label_col].map({name: i for i, name in enumerate(names)})
-    if codes.isna().any():
-        invalid = frame.loc[codes.isna(), label_col].iloc[0]
-        raise ValueError(f"sem_groupby returned an undeclared label: {invalid!r}")
-    ids = codes.to_numpy(dtype="int64", copy=True)
-    if partitions:
-        offset = 0
-        buckets = frame.groupby(list(partitions), sort=False, dropna=False, observed=True).indices
-        # LOTUS offsets by the largest observed code in first-seen partition order.
-        for positions in sorted(buckets.values(), key=lambda positions: positions[0]):
-            ids[positions] += offset
-            offset = int(ids[positions].max()) + 1
-    frame[GROUP_ID_COLUMN] = ids
-    frame.attrs.update(
-        agent_memory_groupby_input_cols=tuple(cols),
-        agent_memory_sem_groupby_partition_by=tuple(partitions),
-        agent_memory_groupby_labels=tuple(names),
-        agent_memory_groupby_label_col=label_col,
-    )
-    return frame
-
-
 def reduce_groups(
     instruction: str,
     selected: Sequence[str] | None,
@@ -266,7 +211,8 @@ def index_reduce_answers(
 
 
 def build_reduce_config(
-    instruction: str, cols: Sequence[str], outputs: Sequence[ColumnSpec]
+    instruction: str, cols: Sequence[str], outputs: Sequence[ColumnSpec],
+    *, row_template: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Lower an AM group task to a serializable DocETL operation and its transport key."""
     names = tuple(c.name for c in outputs)
@@ -275,7 +221,7 @@ def build_reduce_config(
         _verbatim(t.text if isinstance(t, Text) else t.name, before_a_brace=True)
         for t in tokens
     )
-    fields = "\n".join(
+    fields = row_template if row_template is not None else "\n".join(
         _verbatim(c, before_a_brace=False) + ": {{ row[" + _string_literal(c) + "] }}"
         for c in cols
     )
@@ -362,7 +308,7 @@ def execute_reduce(
     if q.inputs[0].op == "over":
         return _reduce_windows(q, inputs, execute, context)
     frame = execute(q.inputs[0], inputs)
-    groups = [] if frame.empty else _groups_for_aggregate(frame)
+    groups = [] if frame.empty else _groups_for_aggregate(frame, q.inputs[0])
     generated = reduce_groups(
         q.params["instruction"],
         q.params.get("input_cols"),

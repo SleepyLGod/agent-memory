@@ -22,6 +22,7 @@ cp tests/{adapter_support,test_docetl_graph_settings,test_docetl_topk,test_docet
 cp tests/{moar_test_support,policy_test_support}.py "$work/"
 cp tests/{test_docetl_moar_evaluation,test_docetl_moar_budget,test_claude_topics_scoring,test_docetl_output_modes}.py "$work/"
 cp tests/test_docetl_moar_chunking.py "$work/"
+cp tests/test_docetl_maintenance.py "$work/"
 cp tests/test_docetl_moar_resources.py "$work/"
 cp tests/test_docetl_embedding_bindings.py "$work/"
 cp tests/test_docetl_subgraph_replacement.py "$work/"
@@ -30,6 +31,7 @@ cp tests/test_docetl_moar_native_execution.py "$work/"
 cp tests/test_compilation*.py "$work/"
 cp tests/{test_docetl_claude_policy,test_docetl_mem0_policy,test_docetl_zep_facts}.py "$work/"
 mkdir -p "$work/tests"
+cp tests/{test_independent_grouping,test_stateful_maintenance,test_composable,test_sem_agg_batching}.py "$work/tests/"
 mkdir -p "$work/tools/evaluation/moar_dataset/configs"
 cp tools/evaluation/moar_dataset/*.py tools/evaluation/moar_dataset/README.md \
     "$work/tools/evaluation/moar_dataset/"
@@ -58,9 +60,11 @@ assert DocetlAdapter().execute(q, {"log": pd.DataFrame({"x": [1]})}).iloc[0, 0] 
 uv pip install --python "$py" --constraint constraints.txt "${am[0]}[named-graph]" "$runner_artifact" qdrant-client
 "$py" -I -c 'from am_docetl_runner import AdaptedDSLRunner'
 "$py" -I -m pytest -q --junitxml=results.xml test_docetl_graph_settings.py \
-    test_compilation.py test_compilation_queries.py test_compilation_policies.py \
+    test_compilation.py test_compilation_queries.py test_compilation_policies.py test_compilation_maintenance.py \
+    tests/test_independent_grouping.py tests/test_stateful_maintenance.py tests/test_composable.py \
     tests/test_moar_dataset.py tests/test_claude_dataset_scoring.py tests/test_claude_dataset_v2.py \
     test_docetl_topk.py \
+    test_docetl_maintenance.py \
     test_docetl_pricing.py \
     test_docetl_moar_deepseek.py \
     test_docetl_output_modes.py \
@@ -79,7 +83,6 @@ uv pip install --python "$py" --constraint constraints.txt "${am[0]}[named-graph
     test_claude_topics_scoring.py \
     test_docetl_exported_relations.py \
     test_docetl_exported_sem_join.py \
-    test_docetl_exported_labels.py \
     test_docetl_exported_multi_reduce.py \
     test_docetl_exported_count_windows.py \
     test_docetl_exported_windows.py \

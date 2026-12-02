@@ -22,7 +22,6 @@ from .grouping import (
     _groups_by_keys,
     _groups_for_aggregate,
     active_windows,
-    assign_label_groups,
     group_record,
     group_representatives,
     index_reduce_answers,
@@ -157,6 +156,37 @@ class GraphRows(BaseOperation):
 
     def _transform(self, data: dict[str, list[dict]]) -> list[dict]:
         cfg, action = self.config, self.config["action"]
+        if action in {
+            "prepare_state", "state_inputs", "publish_state",
+            "prepare_aggregate", "previous_reduce_inputs", "publish_aggregate",
+            "prepare_groups", "group_membership_inputs", "group_join_inputs", "publish_groups",
+        }:
+            from .maintenance_graph import transform
+
+            return transform(action, data, cfg)
+        if action in {"membership_inputs", "publish_memberships"}:
+            from .maintenance import model_payload
+            from agent_memory.adapters.membership import (
+                membership_partitions, membership_records, publish_memberships,
+            )
+
+            query = QueryExpr("sem_groupby", params=cfg["params"])
+            parts = membership_partitions(query, _frame(data["source"], cfg["columns"]))
+            if action == "membership_inputs":
+                return [
+                    {"partition": i, "payload": model_payload({"records": membership_records(query, part)})}
+                    for i, part in enumerate(parts)
+                ]
+            answers = data["answers"]
+            ids = [row["partition"] for row in answers]
+            if len(ids) != len(parts) or set(ids) != set(range(len(parts))):
+                raise ValueError("grouping omitted or duplicated a partition")
+            by_id = {row["partition"]: row["rows"] for row in answers}
+            frames = [publish_memberships(query, part, by_id[i], i) for i, part in enumerate(parts)]
+            return _records(
+                pd.concat(frames, ignore_index=True).loc[:, cfg["params"]["columns"]]
+                if frames else pd.DataFrame(columns=cfg["params"]["columns"])
+            )
         if action == "join_rank_inputs":
             left, right, pairs = _join_inputs(data, cfg["schemas"])
             return join_rank_inputs(pairs, left, right, cfg["k"], cfg["left_cols"], cfg["right_cols"])
@@ -238,14 +268,6 @@ class GraphRows(BaseOperation):
                 return inputs[source.params["name"]]
 
             return self._row_records(RELATIONAL_STEPS[action](q, frames, read_port))
-        if action == "label_membership":
-            source = _frame(data["source"], cfg["columns"])
-            col = cfg["label_col"]
-            mapped = restore_map(source, data["answers"], [col])
-            return _records(assign_label_groups(
-                source, mapped[col].reset_index(drop=True), col,
-                cfg["labels"], cfg["selected"], cfg["partitions"],
-            ))
         if action == "representatives":
             raw = data["source"]
             frame = _frame(raw, cfg["columns"])

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .moar import AdaptedCandidate, _run_candidate
+from .records import PipelineInput
 
 if TYPE_CHECKING:
     from .moar_budget import RequestBudget
@@ -22,7 +23,7 @@ class EvaluationSample:
     """Query inputs and evaluator-only evidence for one independent execution."""
 
     name: str
-    inputs: Mapping[str, list[dict[str, Any]]]
+    inputs: Mapping[str, PipelineInput]
     evidence: Mapping[str, Any]
     parameters: Mapping[str, Any] = field(default_factory=dict)
 
@@ -85,8 +86,8 @@ class SampleEvaluation:
                     raise ValueError(
                         f"sample {sample.name!r} does not bind all named inputs"
                     )
-                for name, rows in sample.inputs.items():
-                    config["datasets"][name]["path"] = deepcopy(rows)
+                for name in sample.inputs:
+                    config["datasets"][name]["path"] = []
                 path = root / f"{index:03d}.json"
                 config["pipeline"]["output"]["path"] = str(path)
                 run = copy(node)
@@ -96,7 +97,7 @@ class SampleEvaluation:
                 node.evaluation_report.append(report)
                 try:
                     with budget.stage("execution") if budget else nullcontext():
-                        cost = _run_candidate(run, max_threads, config)
+                        cost = _run_candidate(run, max_threads, config, inputs=sample.inputs)
                     rows = json.loads(path.read_text())
                     with budget.stage("judge") if budget else nullcontext():
                         assessment = self.score(sample, rows)

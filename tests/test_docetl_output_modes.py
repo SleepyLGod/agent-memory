@@ -301,6 +301,7 @@ def test_mode_is_response_local(monkeypatch: pytest.MonkeyPatch) -> None:
         return []
 
     api = SimpleNamespace(
+        runner=SimpleNamespace(config={}),
         _cached_call_llm=Mock(),
         _call_llm_with_cache=native_call,
         parse_llm_response=native_parse,
@@ -332,6 +333,7 @@ def test_raw_answer_cannot_be_defaulted(content: str) -> None:
         pytest.fail("invalid raw answer reached the default-filling parser")
 
     api = SimpleNamespace(
+        runner=SimpleNamespace(config={}),
         _cached_call_llm=Mock(),
         _call_llm_with_cache=native_call,
         parse_llm_response=native_parse,
@@ -450,6 +452,8 @@ def test_native_gpt_review_is_not_converted(
             assert len(requests) == 2
             assert payload["tool_choice"] == "required"
             assert payload["tools"][0]["function"]["name"] == "should_refine_answer"
+            assert "additionalProperties" not in payload["tools"][0]["function"]
+            assert payload["tools"][0]["function"]["parameters"]["additionalProperties"] is False
             assert "response_format" not in payload
             message = {
                 "role": "assistant",
@@ -496,6 +500,76 @@ def test_native_gpt_review_is_not_converted(
         with pytest.raises(ValueError, match="schema"):
             runner.run()
     assert len(requests) == len(audit.records) == 2
+    assert audit.complete and audit.known_cost > 0
+
+
+@pytest.mark.parametrize("review", [False, True, None])
+def test_responses_gleaning_preserves_required_tool_choice(
+    monkeypatch: pytest.MonkeyPatch, review: bool | None
+) -> None:
+    import litellm
+    from agent_memory.adapters.docetl.pricing import CostAudit, register_prices
+
+    register_prices()
+    reviewer = "gpt-6.1-terra"
+    # Model catalogs may be refreshed independently of the installed package.
+    monkeypatch.setitem(litellm.model_cost, reviewer, {
+        k: v for k, v in litellm.model_cost.get(reviewer, {}).items()
+        if k != "supports_tool_choice"
+    })
+    cfg = graph()
+    spec, _ = operation("am_map")
+    spec.update(model="openai/responses/gpt-6-luna", gleaning={
+        "model": f"openai/responses/{reviewer}", "num_rounds": 1,
+        "validation_prompt": "Check completeness",
+    })
+    cfg["operations"] = [spec]
+    cfg["datasets"]["raw"]["path"] = [{"text": "business-text"}]
+    cfg["pipeline"]["steps"] = [{"name": "last", "input": "raw", "operations": ["task"]}]
+    requests = []
+
+    def send(client: httpx.Client, request: httpx.Request, **kwargs: object) -> httpx.Response:
+        payload = json.loads(request.content)
+        requests.append(payload)
+        assert str(request.url) == "https://api.openai.com/v1/responses"
+        assert len(requests) <= (3 if review is True else 2)
+        if len(requests) == 2:
+            assert payload["model"] == reviewer
+            assert payload["tool_choice"] == "required"
+            assert payload["tools"][0]["name"] == "should_refine_answer"
+            assert payload["tools"][0]["parameters"]["required"] == ["should_refine", "improvements"]
+            assert "text" not in payload
+            output = [{
+                "id": "msg_review", "type": "message", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "annotations": [], "text": "The answer looks complete."}],
+            }] if review is None else [{
+                "id": "fc_review", "type": "function_call", "status": "completed",
+                "call_id": "review", "name": "should_refine_answer",
+                "arguments": json.dumps({"should_refine": review, "improvements": "Keep all facts"}),
+            }]
+        else:
+            assert payload["model"] == "gpt-6-luna"
+            assert not payload.get("tools")
+            assert payload["text"]["format"]["type"] == "json_schema"
+            output = [{"id": "msg_answer", "type": "message", "role": "assistant", "status": "completed",
+                       "content": [{"type": "output_text", "annotations": [],
+                                    "text": json.dumps({"summary": "revised" if len(requests) == 3 else "answer"})}]}]
+        return httpx.Response(200, request=request, json={
+            "id": "resp_test", "object": "response", "created_at": 1,
+            "status": "completed", "model": payload["model"], "output": output,
+            "usage": {"input_tokens": 10, "output_tokens": 10, "total_tokens": 20},
+        })
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    runner = AdaptedDSLRunner(with_output_mode(cfg, "structured_output"))
+    audit = CostAudit(runner._native.api)
+    if review is None:
+        with pytest.raises(ValueError, match="gleaning response has no tool call"):
+            runner.run()
+    else:
+        assert runner.run()[0] == [{"text": "business-text", "summary": "revised" if review else "answer"}]
+        audit.verify(runner.total_cost)
+    assert len(requests) == len(audit.records) == (3 if review is True else 2)
     assert audit.complete and audit.known_cost > 0
 
 

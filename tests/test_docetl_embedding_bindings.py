@@ -103,6 +103,146 @@ def test_planning_usage_is_checked_before_normalization(monkeypatch: pytest.Monk
     assert len(sent) == 1
 
 
+def completion_deployment(base: str = "http://127.0.0.1:9123/v1", price: float = 0.000001) -> list[dict]:
+    bindings = deployment(base, price)
+    bindings[0]["model_name"] = "openai/gpt-4o-mini"
+    bindings[0]["litellm_params"].update(model="openai/gpt-4o-mini", max_retries=0)
+    bindings[0]["model_info"].update(output_cost_per_token=2 * price, max_output_tokens=100)
+    return bindings
+
+
+def completion_response(request: httpx.Request, answer: dict, *, tool: str | None = None) -> httpx.Response:
+    body = json.loads(request.content)
+    message: dict = {"role": "assistant", "content": json.dumps(answer)}
+    if tool:
+        message.update(content=None, tool_calls=[{"id": "call", "type": "function",
+                       "function": {"name": tool, "arguments": json.dumps(answer)}}])
+    return httpx.Response(200, request=request, json={
+        "id": "offline", "object": "chat.completion", "created": 1, "model": body["model"],
+        "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if tool else "stop"}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
+    })
+
+
+@pytest.mark.parametrize("price", [0.0, 0.000001])
+@pytest.mark.parametrize("model", ["openai/gpt-4o-mini", "service-model"])
+def test_completion_binding_direct_export_cache_and_child(monkeypatch: pytest.MonkeyPatch, price: float, model: str) -> None:
+    import pandas as pd
+    from am_docetl_runner import AdaptedDSLRunner
+    from agent_memory import Log
+    from agent_memory.adapters.docetl import DocetlAdapter
+    from agent_memory.adapters.docetl.context import DocetlExecutionConfig
+    from agent_memory.adapters.docetl.pricing import CostAudit
+
+    monkeypatch.setenv("AM_TEST_VECTOR_KEY", "service-only-key")
+    sent = []
+
+    def send(client: httpx.Client, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        sent.append(request)
+        assert request.headers["authorization"] == "Bearer service-only-key"
+        assert json.loads(request.content)["temperature"] == 0.2
+        assert str(request.url) in {"http://127.0.0.1:9123/v1/chat/completions",
+                                    "http://127.0.0.1:9124/v1/chat/completions"}
+        return completion_response(request, {"summary": str(request.url.port)})
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    query = Log({"text": "string"}).sem_map(instruction="Read {text}", output_cols=["summary"]).expr
+    bindings = completion_deployment(price=price)
+    bindings[0]["model_name"] = model
+    config = DocetlExecutionConfig(output_mode="structured_output", enable_cache=True,
+        lm_api_base="https://legacy.example/v1", model_deployments=bindings,
+        litellm_completion_kwargs={"temperature": 0.2})
+    adapter = DocetlAdapter(model=model, config=config)
+    frame = pd.DataFrame({"text": ["business"]}, index=pd.Index([9]))
+    direct = adapter.execute(query, {"log": frame})
+    assert direct["summary"].tolist() == ["9123"] and list(direct.index) == [9]
+    cfg = adapter.export_pipeline(query)
+    assert cfg["model_deployments"] == config.model_deployments
+    for source in cfg["datasets"].values():
+        source["path"] = [{"text": "business"}]
+    runner = AdaptedDSLRunner(cfg)
+    audit = CostAudit(runner._native.api)
+    assert runner.run()[0][0]["summary"] == "9123"
+    audit.verify(runner.total_cost)
+    before = len(sent)
+    repeated = AdaptedDSLRunner(cfg)
+    assert repeated.run()[0][0]["summary"] == "9123"
+    assert len(sent) == before and repeated.total_cost == 0
+    body = {k: v for k, v in cfg.items() if k != "model_deployments"}
+    child = runner.child(body, "window-0")
+    assert child.config["model_deployments"] == cfg["model_deployments"]
+    assert child.run()[0][0]["summary"] == "9123"
+    assert len(sent) == before
+    changed = deepcopy(cfg)
+    changed["model_deployments"] = completion_deployment("http://127.0.0.1:9124/v1", price)
+    changed["model_deployments"][0]["model_name"] = model
+    other = AdaptedDSLRunner(changed)
+    assert other.run()[0][0]["summary"] == "9124"
+    assert len(sent) == before + 1
+    assert other.total_cost == pytest.approx(11 * price)
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_unbound_main_and_bound_review_use_separate_resources(monkeypatch: pytest.MonkeyPatch, failure: bool) -> None:
+    from am_docetl_runner import AdaptedDSLRunner
+    from agent_memory import Log
+    from agent_memory.adapters.docetl import DocetlAdapter
+    from agent_memory.adapters.docetl.context import DocetlExecutionConfig
+    from agent_memory.adapters.docetl.pricing import CostAudit
+    from agent_memory.adapters.docetl.moar_budget import RequestBudget
+
+    monkeypatch.setenv("AM_TEST_VECTOR_KEY", "review-only-key")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-only-key")
+    bindings = completion_deployment(price=0)
+    adapter = DocetlAdapter(model="deepseek/deepseek-flash", config=DocetlExecutionConfig(
+        output_mode="structured_output", model_deployments=bindings))
+    query = Log({"text": "string"}).sem_map(instruction="Read {text}", output_cols=["summary"]).expr
+    cfg = adapter.export_pipeline(query)
+    for source in cfg["datasets"].values():
+        source["path"] = [{"text": "business"}]
+    task = next(op for op in cfg["operations"] if op["type"] == "map")
+    task["gleaning"] = {"model": "openai/gpt-4o-mini", "num_rounds": 1,
+                        "validation_prompt": "Check completeness"}
+    task["litellm_completion_kwargs"] = {"num_retries": 0, "max_retries": 0}
+    sent = []
+
+    def send(client: httpx.Client, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        sent.append(request)
+        body = json.loads(request.content)
+        if request.url.host == "api.deepseek.com":
+            assert request.headers["authorization"] == "Bearer ds-only-key"
+            assert request.url.path == "/responses"
+            return httpx.Response(200, request=request, json={
+                "id": "resp", "object": "response", "created_at": 1, "status": "completed", "model": "deepseek-flash",
+                "output": [{"type": "message", "id": "msg", "role": "assistant", "status": "completed",
+                            "content": [{"type": "output_text", "text": '{"summary":"answer"}', "annotations": []}]}],
+                "usage": {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7},
+            })
+        assert str(request.url) == "http://127.0.0.1:9123/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer review-only-key"
+        assert body["tool_choice"] == "required" and "response_format" not in body
+        if failure:
+            return httpx.Response(400, request=request, json={"error": {"message": "invalid request"}})
+        return completion_response(request, {"should_refine": False, "improvements": ""}, tool="should_refine_answer")
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    budget = RequestBudget(max_usd=1, max_requests=3,
+        models=["deepseek/deepseek-flash", "openai/gpt-4o-mini"],
+        model_deployments=bindings, partitions={"run": (1, 3)})
+    runner = AdaptedDSLRunner(cfg)
+    audit = CostAudit(runner._native.api)
+    with budget.install():
+        if failure:
+            with pytest.raises(Exception, match="invalid request"):
+                runner.run()
+        else:
+            assert runner.run()[0][0]["summary"] == "answer"
+            audit.verify(runner.total_cost)
+            assert budget.snapshot()["known_cost_usd"] == pytest.approx(runner.total_cost)
+    assert len(sent) == len(budget.records) == 2
+    assert [r.url.host for r in sent] == ["api.deepseek.com", "127.0.0.1"]
+
+
 @pytest.mark.parametrize("automatic", [False, True])
 def test_native_resolve_uses_bound_embedding(monkeypatch: pytest.MonkeyPatch, automatic: bool) -> None:
     from am_docetl_runner import AdaptedDSLRunner

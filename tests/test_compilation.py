@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 import pickle
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -23,7 +25,11 @@ from agent_memory.adapters.docetl.compiled import (
 )
 from agent_memory.adapters.docetl.moar_evaluation import EvaluationSample, SampleEvaluation
 from agent_memory.adapters.lotus.context import LotusExecutionConfig
-from agent_memory.runtime.queries import bind_materialized_columns
+from agent_memory.compilation import compile_policy
+from agent_memory.planner.rules import DifferentialRules
+from agent_memory.policy.logical import QueryExpr
+from agent_memory.runtime.queries import bind_materialized_columns, query_output_columns
+from agent_memory.storage import Schema, StatementSet, StorageDeployment, TableDescriptor
 from moar_test_support import offline, reply  # noqa: F401 - reuse offline fixture
 from adapter_support import topk_backend as topk_backend  # noqa: F401 - offline ranking fixture
 
@@ -154,9 +160,62 @@ def test_moar_rejects_lotus_explicitly_before_evaluation(tmp_path: Path) -> None
     assert not (tmp_path / "compile").exists()
 
 
+@pytest.mark.parametrize("stored", [False, True])
+def test_compile_and_memory_share_explicit_rules_and_columns(stored: bool) -> None:
+    class Summary(am.Memory):
+        log = am.Log({"message": "Text"})
+        summary = log.sem_agg(input_cols=["message"], instruction="Summarize")
+
+    storage = None
+    if stored:
+        target = (TableDescriptor.for_connector("recording")
+                  .schema(Schema.new_builder().column("message", "STRING").build()).build())
+        storage = StorageDeployment(
+            connector=Mock(), namespace="compile-rules",
+            statements=StatementSet().add_insert(target, Summary.summary),
+        )
+    default = Summary.differentiate_policy()
+    rules = DifferentialRules(sem_agg_rule="agg-fallback")
+    adapter = LotusAdapter()
+    with patch("agent_memory.compilation.compile_policy", wraps=compile_policy) as compile_logical:
+        assert am.compile(Summary, adapter=adapter, storage=storage, rules=rules) is adapter
+        memory = Summary(adapter=adapter, storage=storage, rules=rules)
+    assert compile_logical.call_count == 2
+    assert all(call.kwargs["rules"] is rules for call in compile_logical.call_args_list)
+    logical = compile_policy(Summary, storage, rules=rules)
+    assert memory._runtime.policy.fingerprint == logical.fingerprint
+    assert logical.fingerprint != default.fingerprint
+    assert Summary.differentiate_policy() is default
+    assert bool(logical.sink_outputs) is stored
+    assert query_output_columns(Summary.summary.expr, logical) == ["message"]
+    leaf = QueryExpr("materialized_view", params={"name": "summary"})
+    assert bind_materialized_columns(leaf, logical).params["columns"] == ("message",)
+    assert memory._runtime._query_output_columns(leaf) == ["message"]
+    # A prepared backend still rejects construction with a different rule plan.
+    prepared = CompiledDocetlAdapter(logical, DocetlAdapter(), {}, [])
+    with pytest.raises(ValueError, match="policy"):
+        Summary(adapter=prepared, storage=storage)
+    Summary(adapter=prepared, storage=storage, rules=rules)
+
+
+def test_query_binding_uses_compiled_inferred_columns() -> None:
+    class Summary(am.Memory):
+        log = am.Log({"message": "Text"})
+        summary = log.sem_agg(instruction="Summarize")
+
+    rules = DifferentialRules(sem_agg_rule="agg-fallback")
+    logical = compile_policy(Summary, rules=rules)
+    leaf = QueryExpr("materialized_view", params={"name": "summary"})
+    assert query_output_columns(Summary.summary.expr, logical) == ["message"]
+    assert bind_materialized_columns(leaf, logical).params["columns"] == ("message",)
+    memory = Summary(adapter=LotusAdapter(), rules=rules)
+    assert memory._runtime._query_output_columns(leaf) == ["message"]
+
+
 @pytest.mark.parametrize("policy", [MapMemory, MinimumMemory])
+@pytest.mark.parametrize("bound", [False, True])
 def test_native_search_selected_model_is_reused_by_add_and_restore(
-    tmp_path: Path, policy: type[am.Memory],
+    tmp_path: Path, policy: type[am.Memory], bound: bool,
 ) -> None:
     task = _map_task(policy)
     scored: list[float] = []
@@ -172,6 +231,14 @@ def test_native_search_selected_model_is_reused_by_add_and_restore(
 
     with canned_model(map_answers={"summary": answer}) as endpoint:
         adapter = build_docetl_adapter(endpoint.base_url)
+        if bound:
+            adapter = DocetlAdapter(model=adapter.model, config=replace(adapter.config, model_deployments=[{
+                "model_name": "openai/canned-alternative",
+                "litellm_params": {"model": "openai/canned-alternative", "api_base": endpoint.base_url,
+                                   "api_key": "os.environ/OPENAI_API_KEY"},
+                "model_info": {"input_cost_per_token": 0.0, "output_cost_per_token": 0.0,
+                               "max_input_tokens": 32768, "max_output_tokens": 1024},
+            }]))
         original_config = deepcopy(adapter.config)
         original_policy = policy.differentiate_policy().fingerprint
         exported = adapter.export_pipeline(task.query)
@@ -184,9 +251,9 @@ def test_native_search_selected_model_is_reused_by_add_and_restore(
         evaluation = SampleEvaluation(samples, score, "exact")
         options = _options(tmp_path, lambda t: evaluation if t.query == task.query else None)
         original_options = deepcopy(options.search_options)
+        choose = Mock(return_value=reply({"directive": "change model cost", "operators": [target]}))
         with (
-            patch("docetl.moar.MOARSearch.litellm.completion",
-                  return_value=reply({"directive": "change model cost", "operators": [target]})) as choose,
+            patch("docetl.moar.MOARSearch.litellm", SimpleNamespace(completion=choose)),
             patch("docetl.reasoning_optimizer.directives.change_model_cost.completion",
                   return_value=reply({"model": "openai/canned-alternative"})) as propose,
         ):
@@ -214,7 +281,7 @@ def test_native_search_selected_model_is_reused_by_add_and_restore(
             snapshot = pickle.loads(pickle.dumps(memory._runtime.snapshot_state()))
             before_restore = len(endpoint.requests)
             restored_adapter = CompiledDocetlAdapter(
-                policy.differentiate_policy(), build_docetl_adapter(endpoint.base_url),
+                policy.differentiate_policy(), build_docetl_adapter(endpoint.base_url, config=original_config),
                 compiled._plans, compiled.compilation_report,
             )
             assert restored_adapter is not compiled
@@ -244,13 +311,13 @@ def test_native_search_selected_model_is_reused_by_add_and_restore(
             assert scored == [0.0, 1.0]
 
 
-@pytest.mark.parametrize("policy,extra_kinds", [
-    (am.ClaudeMemory, set()),
-    (am.Mem0Memory, {"window_update"}),
-    (am.ZepMemory, {"window_update"}),
+@pytest.mark.parametrize("policy,expected_kinds", [
+    (am.ClaudeMemory, {"initial", "retrieval"}),
+    (am.Mem0Memory, {"initial", "maintenance", "retrieval", "window_update"}),
+    (am.ZepMemory, {"initial", "maintenance", "retrieval", "window_update"}),
 ])
 def test_builtin_query_inventory_reaches_evaluation_without_search(
-    tmp_path: Path, policy: type[am.Memory], extra_kinds: set[str],
+    tmp_path: Path, policy: type[am.Memory], expected_kinds: set[str],
 ) -> None:
     logical = policy.differentiate_policy()
     seen: list[CompilationQuery] = []
@@ -263,13 +330,13 @@ def test_builtin_query_inventory_reaches_evaluation_without_search(
         compiled = am.compile(policy, adapter=DocetlAdapter(model="openai/canned-model"),
                               optimization=_options(tmp_path, skip))
     search.assert_not_called()
-    assert {t.kind for t in seen} == {"initial", "maintenance", "retrieval"} | extra_kinds
+    assert {t.kind for t in seen} == expected_kinds
     assert len({t.query for t in seen}) == len(seen)
     queries = {t.query for t in seen}
     for node in logical.nodes.values():
         if node.execution_kind == "source":
             continue
-        initial = bind_materialized_columns(node.query, logical.spec)
+        initial = bind_materialized_columns(node.query, logical)
         if node.execution_kind in {
             "process_window", "over_window", "semantic_over_window",
             "algebraic_state", "semantic_binary_state",
@@ -278,7 +345,7 @@ def test_builtin_query_inventory_reaches_evaluation_without_search(
         else:
             assert initial in queries
         if node.maintenance_query is not None:
-            assert bind_materialized_columns(node.maintenance_query, logical.spec) in queries
+            assert bind_materialized_columns(node.maintenance_query, logical) in queries
     assert compiled.compilation_report == [
         {"node_id": t.node_id, "kind": t.kind, "status": "not_selected"} for t in seen
     ]
@@ -323,7 +390,7 @@ def test_query_inventory_matches_actual_window_and_aggregate_calls() -> None:
             memory.add({"value": value})
 
     actual = {
-        bind_materialized_columns(call.args[0], logical.spec)
+        bind_materialized_columns(call.args[0], logical)
         for call in adapter.execute.call_args_list
     }
     assert {task.query for task in tasks} == actual

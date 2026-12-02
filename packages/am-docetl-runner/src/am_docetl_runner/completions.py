@@ -1,7 +1,10 @@
-"""Runtime planning-model deployments using LiteLLM's synchronous Router."""
+"""Runtime generation deployments using LiteLLM's synchronous Router."""
 
 from contextvars import ContextVar
 from functools import wraps
+from hashlib import sha256
+import json
+from threading import Lock
 from typing import Any
 
 from litellm.router import Router
@@ -18,7 +21,16 @@ class CompletionResources(DeploymentResources):
         super().__init__(deployments, mode="chat")
         self._router: Any = None
         self._clients: dict[str, Any] = {}
-        self._usage: ContextVar[list[Any] | None] = ContextVar("planning_usage", default=None)
+        self._usage: ContextVar[list[Any] | None] = ContextVar("completion_usage", default=None)
+        self._initialization = Lock()
+        self.identities = {
+            item["model_name"]: sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
+            for item in self.deployments
+        }
+
+    def bind(self, api: Any) -> None:
+        """Bind only declared models; keep the native fallback behavior elsewhere."""
+        api.completion_overrides.update({model: self.completion for model in self.models})
 
     def _observe_usage(self, client: OpenAI) -> None:
         create: Any = client.chat.completions.with_raw_response.create
@@ -34,8 +46,8 @@ class CompletionResources(DeploymentResources):
 
         client.chat.completions.with_raw_response.create = observed
 
-    def completion(self, *, model: str, **kwargs: Any) -> Any:
-        """Resolve credentials at call time, never while saving a configuration."""
+    def _initialize(self) -> None:
+        """Resolve credentials once at call time, never while saving configuration."""
         if self._router is None:
             deployments = self.runtime_deployments()
             for item in deployments:
@@ -47,6 +59,12 @@ class CompletionResources(DeploymentResources):
                 )
                 self._observe_usage(self._clients[item["model_name"]])
             self._router = Router(model_list=deployments, num_retries=0, fallbacks=[])
+
+    def completion(self, *, model: str, **kwargs: Any) -> Any:
+        """Use this model's deployment, not an inherited runner-wide address."""
+        with self._initialization:
+            self._initialize()
+        kwargs.pop("api_base", None)
         usage: list[Any] = []
         token = self._usage.set(usage)
         try:

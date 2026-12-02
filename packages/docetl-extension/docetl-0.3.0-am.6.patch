@@ -80,6 +80,128 @@ index 45787a5..a7aac58 100644
              },
          )
          # Prepare messages for LLM
+diff --git a/docetl/operations/utils/api.py b/docetl/operations/utils/api.py
+index b4b76c1..0b22b25 100644
+--- a/docetl/operations/utils/api.py
++++ b/docetl/operations/utils/api.py
+@@ -82,6 +82,8 @@ class APIWrapper(object):
+         )
+         # Use routers as instance variables (for fallback models)
+         self.router = getattr(runner, "router", None)
++        # Optional instance bindings; unbound models retain native routing.
++        self.completion_overrides: dict[str, Any] = {}
+         self.embedding_router = getattr(runner, "embedding_router", None)
+         # Store fallback configs and router cache from runner
+         self.fallback_models_config = getattr(runner, "fallback_models_config", [])
+@@ -438,7 +440,9 @@ class APIWrapper(object):
+ 
+                         # Use router if available (for fallback models), otherwise use direct completion
+                         # When using router, ensure gleaning model is tried first, then fallback models
+-                        if self.router and self.fallback_models_config:
++                        if gleaning_model in self.completion_overrides:
++                            completion_fn = self.completion_overrides[gleaning_model]
++                        elif self.router and self.fallback_models_config:
+                             completion_fn = self._get_router_with_operation_model(
+                                 gleaning_model
+                             )
+@@ -460,7 +464,6 @@ class APIWrapper(object):
+                                         "description": "Determine if the output should be refined based on the validation feedback",
+                                         "strict": True,
+                                         "parameters": should_refine_params,
+-                                        "additionalProperties": False,
+                                     },
+                                 }
+                             ],
+@@ -472,6 +475,8 @@ class APIWrapper(object):
+                         self._track_token_usage(gleaning_model, validator_response)
+ 
+                         # Parse the validator response
++                        if not validator_response.choices or not validator_response.choices[0].message.tool_calls:
++                            raise ValueError("gleaning response has no tool call")
+                         suggestion = json.loads(
+                             validator_response.choices[0]
+                             .message.tool_calls[0]
+@@ -955,7 +960,9 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
+ 
+         # Use router if available (for fallback models), otherwise use direct completion
+         # When using router, ensure operation's model is tried first, then fallback models
+-        if self.router and self.fallback_models_config:
++        if model in self.completion_overrides:
++            completion_fn = self.completion_overrides[model]
++        elif self.router and self.fallback_models_config:
+             # Build model list with operation's model first, then fallback models
+             completion_fn = self._get_router_with_operation_model(model)
+         else:
+@@ -1109,7 +1116,7 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
+             raise asyncio.CancelledError("Operation was cancelled")
+ 
+         try:
+-            response = completion(
++            response = self.completion_overrides.get(model, completion)(
+                 model=model,
+                 messages=call_messages,
+                 logprobs=True,
+@@ -1461,7 +1468,7 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
+                     )
+                     # Augment output_dict with empty values for any keys in the schema that are not in output_dict
+                     for key in schema:
+-                        if key not in output_dict:
++                        if key not in output_dict and not isinstance(schema[key], dict):
+                             output_dict[key] = "Not found"
+ 
+                     if "ollama" in response.model or "sagemaker" in response.model:
+diff --git a/docetl/operations/utils/validation.py b/docetl/operations/utils/validation.py
+index b4bfd5b..61fa08a 100644
+--- a/docetl/operations/utils/validation.py
++++ b/docetl/operations/utils/validation.py
+@@ -1,9 +1,11 @@
+ import json
++from copy import deepcopy
+ from typing import Any
+ 
+ from asteval import Interpreter
+ from jinja2 import Environment, StrictUndefined, Template
+ from jinja2.exceptions import UndefinedError
++from jsonschema import Draft202012Validator
+ from rich import print as rprint
+ from rich.prompt import Prompt
+ 
+@@ -136,6 +138,9 @@ def safe_eval(expression: str, output: dict[str, Any]) -> bool:
+ 
+ def convert_val(value: Any, model: str = "gpt-4o-mini") -> dict[str, Any]:
+     """Convert a string representation of a type to a dictionary representation."""
++    if isinstance(value, dict):
++        Draft202012Validator.check_schema(value)
++        return deepcopy(value)
+     value = value.strip().lower()
+     if value in ["str", "text", "string", "varchar"]:
+         return {"type": "string"}
+@@ -268,7 +273,12 @@ def validate_output_types(
+         if field not in output:
+             errors.append(f"Missing required field: {field}")
+             continue
+-        if not _validate_value_against_schema(output[field], field_schema):
++        valid = (
++            Draft202012Validator(field_schema).is_valid(output[field])
++            if isinstance(output_schema[field], dict)
++            else _validate_value_against_schema(output[field], field_schema)
++        )
++        if not valid:
+             errors.append(
+                 f"Field '{field}' has invalid type/value. Expected {field_schema}, got {type(output[field]).__name__}: {output[field]}"
+             )
+@@ -278,6 +288,11 @@ def validate_output_types(
+ 
+ def convert_dict_schema_to_list_schema(schema: dict[str, Any]) -> dict[str, Any]:
+     """Convert a dictionary schema to a list schema."""
++    if any(isinstance(value, dict) for value in schema.values()):
++        return {"results": {"type": "array", "items": {
++            "type": "object", "properties": {key: convert_val(value) for key, value in schema.items()},
++            "required": list(schema), "additionalProperties": False,
++        }}}
+     schema_str = "{" + ", ".join([f"{k}: {v}" for k, v in schema.items()]) + "}"
+     return {"results": f"list[{schema_str}]"}
+ 
 diff --git a/docetl/reasoning_optimizer/directives/change_model_cost.py b/docetl/reasoning_optimizer/directives/change_model_cost.py
 index 04ce4ef..7b31561 100644
 --- a/docetl/reasoning_optimizer/directives/change_model_cost.py
@@ -167,6 +289,42 @@ index 2d8e875..ba28922 100644
  
                  # Validate against target operations
                  schema.validate_against_target_ops(target_ops_configs)
+diff --git a/docetl/reasoning_optimizer/directives/isolating_subtasks.py b/docetl/reasoning_optimizer/directives/isolating_subtasks.py
+index e467203..6baef58 100644
+--- a/docetl/reasoning_optimizer/directives/isolating_subtasks.py
++++ b/docetl/reasoning_optimizer/directives/isolating_subtasks.py
+@@ -329,6 +329,7 @@ class IsolatingSubtasksDirective(Directive):
+ 
+         # Set up output schema for parallel map
+         parallel_output_schema = {}
++        needs_aggregation = bool(rewrite.aggregation_prompt.strip())
+ 
+         # Add each subtask as a prompt in the parallel map
+         for i, subtask in enumerate(rewrite.subtasks, 1):
+@@ -336,7 +337,7 @@ class IsolatingSubtasksDirective(Directive):
+ 
+             prompt_config = {
+                 "name": subtask.name,
+-                "output_keys": [subtask_output_key],
++                "output_keys": [subtask_output_key] if needs_aggregation else list(subtask.output_keys),
+                 "prompt": subtask.prompt,
+             }
+ 
+@@ -350,13 +351,7 @@ class IsolatingSubtasksDirective(Directive):
+         default_model = original_op.get("model", global_default_model)
+         parallel_map_op["model"] = default_model
+ 
+-        # Check if aggregation is needed by comparing subtask output keys with original keys
+-        subtask_output_keys = set()
+-        for subtask in rewrite.subtasks:
+-            subtask_output_keys.update(subtask.output_keys)
+-
+-        # Check if aggregation is needed: aggregation_prompt is empty
+-        if not rewrite.aggregation_prompt.strip():
++        if not needs_aggregation:
+             # Just return the parallel map - it already produces the right output
+             parallel_map_op["output"] = original_op.get("output", {})
+             new_ops_list[pos_to_replace : pos_to_replace + 1] = [parallel_map_op]
 diff --git a/docetl/reasoning_optimizer/instantiate_schemas.py b/docetl/reasoning_optimizer/instantiate_schemas.py
 index d8ddd35..4ef5705 100644
 --- a/docetl/reasoning_optimizer/instantiate_schemas.py
@@ -231,14 +389,14 @@ index d8ddd35..4ef5705 100644
          return value
  
 diff --git a/pyproject.toml b/pyproject.toml
-index 656454f..729e049 100644
+index 656454f..93ce7b3 100644
 --- a/pyproject.toml
 +++ b/pyproject.toml
 @@ -1,6 +1,6 @@
  [project]
  name = "docetl"
 -version = "0.3.0"
-+version = "0.3.0+am.2"
++version = "0.3.0+am.6"
  description = "ETL with LLM operations."
  readme = "README.md"
  requires-python = ">=3.10"

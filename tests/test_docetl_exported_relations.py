@@ -67,8 +67,8 @@ def test_nullable_filter(dtype: str) -> None:
 def test_semantic_fields_do_not_replace_group_keys() -> None:
     class Partitioned(Memory):
         log = Log({"g": "group", "v": "text"})
-        groups = log.sem_groupby(input_cols=["v"], partition_by=["g"], instruction="Group notes.").sem_agg(
-            input_cols=["v"], output_cols=["g", "v"], instruction="Summarize."
+        groups = log.sem_groupby(input_cols=["v"], partition_by=["g"], instruction="Group notes.", membership=None).sem_agg(
+            input_cols=["v"], output_cols=["v"], instruction="Summarize."
         )
 
     log = Log({"g": "group", "v": "text"})
@@ -77,8 +77,11 @@ def test_semantic_fields_do_not_replace_group_keys() -> None:
     plan = Partitioned.differentiate_policy()
     node = plan.nodes[plan.view_outputs["groups"]]
     assert node.maintenance_query is not None
-    fields = dict(input_cols=["v"], output_cols=["g", "v"], instruction="Summarize.")
+    fields = dict(input_cols=["v"], output_cols=["v"], instruction="Summarize.")
     by_key = log.group_by("g")
+    # The public API now rejects declaring a group key as a generated field.
+    with pytest.raises(ValueError, match="conflict"):
+        by_key.sem_agg(**{**fields, "output_cols": ["g", "v"]})
     with canned_model(map_answers={"g": "MODEL-GUESS", "v": "summary"}) as endpoint:
         adapter = build_docetl_adapter(endpoint.base_url)
         for q in (by_key.sem_agg(**fields).expr, by_key.agg(am.sem_agg(**fields)).expr,

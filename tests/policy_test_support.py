@@ -78,6 +78,12 @@ def _claude_consolidate(raw: str) -> dict[str, str]:
     return _claude_topic(number, " ".join(sorted(set(re.findall(r"detail-\d-\d", prompt)))))
 
 
+def _claude_memberships(raw: str) -> list[dict[str, int]]:
+    payload = json.JSONDecoder().raw_decode(_claude_prompt(raw).rsplit("Input: ", 1)[1])[0]
+    return [{"record": row["record"], "group": int(row["content"]["name"].split("-")[1])}
+            for row in payload["records"]]
+
+
 def _claude_check_views(memory: ClaudeMemory, expected: list[dict[str, str]]) -> None:
     state = memory._runtime._state
     assert state["topics"].sort_values("name").to_dict("records") == expected
@@ -106,6 +112,7 @@ def run_claude_lifecycle(monkeypatch: pytest.MonkeyPatch, *, create_memory: Call
     monkeypatch.setattr(engine, "cache", nullcontext(SimpleNamespace(get=cache.get, set=cache.__setitem__)))
     monkeypatch.setattr(engine, "embedding", embed)
     answers = {
+        "rows": _claude_memberships,
         "output_rows": _claude_extract,
         "keep_row": False,  # The first message contains two distinct topics.
         "is_match": lambda raw: len(set(re.findall(r"topic-(\d)", _claude_prompt(raw)))) == 1,

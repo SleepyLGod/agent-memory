@@ -120,7 +120,11 @@ def _identities(op: dict, inputs: dict[str, set[str]]) -> set[str]:
             return {GROUP_POSITION_COLUMN, LEFT_ID_COLUMN, CANDIDATE_IDS_COLUMN}
         if action == "restore_join_ranking":
             return {"left_id", "right_id"}
-        if action == "reduce_inputs":
+        if action in {"membership_inputs", "group_membership_inputs"}:
+            return {"partition"}
+        if action == "state_inputs":
+            return {"task_id"}
+        if action in {"reduce_inputs", "previous_reduce_inputs"}:
             return {op["key"]}
         if action in {"join_slots", "keyed_left_slots", "predicate_left_slots"}:
             return {"left_id" if op.get("side", "left") == "left" else "right_id"}

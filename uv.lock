@@ -20,6 +20,7 @@ dependencies = [
     { name = "docetl" },
     { name = "dspy" },
     { name = "json5" },
+    { name = "jsonschema" },
     { name = "lotus-ai" },
     { name = "nltk" },
     { name = "openai" },
@@ -59,10 +60,11 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "am-docetl-runner", marker = "extra == 'named-graph'", editable = "packages/am-docetl-runner" },
-    { name = "docetl", path = "packages/docetl-extension/wheels/docetl-0.3.0+am.2-py3-none-any.whl" },
+    { name = "docetl", path = "packages/docetl-extension/wheels/docetl-0.3.0+am.6-py3-none-any.whl" },
     { name = "dspy", specifier = ">=3.2.0" },
     { name = "editdistance", marker = "extra == 'benchmarks'", specifier = ">=0.8.1" },
     { name = "json5", specifier = ">=0.14.0" },
+    { name = "jsonschema", specifier = ">=4.0" },
     { name = "lotus-ai", specifier = "==1.1.4" },
     { name = "neo4j", marker = "extra == 'zep'", specifier = "==6.1.0" },
     { name = "nltk", specifier = ">=3.9.1" },
@@ -254,14 +256,14 @@ wheels = [
 
 [[package]]
 name = "am-docetl-runner"
-version = "0.1.2"
+version = "0.1.6"
 source = { editable = "packages/am-docetl-runner" }
 dependencies = [
     { name = "docetl" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "docetl", path = "packages/docetl-extension/wheels/docetl-0.3.0+am.2-py3-none-any.whl" }]
+requires-dist = [{ name = "docetl", path = "packages/docetl-extension/wheels/docetl-0.3.0+am.6-py3-none-any.whl" }]
 
 [[package]]
 name = "annotated-doc"
@@ -992,8 +994,8 @@ wheels = [
 
 [[package]]
 name = "docetl"
-version = "0.3.0+am.2"
-source = { path = "packages/docetl-extension/wheels/docetl-0.3.0+am.2-py3-none-any.whl" }
+version = "0.3.0+am.6"
+source = { path = "packages/docetl-extension/wheels/docetl-0.3.0+am.6-py3-none-any.whl" }
 dependencies = [
     { name = "asteval" },
     { name = "bargain" },
@@ -1024,7 +1026,7 @@ dependencies = [
     { name = "websockets" },
 ]
 wheels = [
-    { filename = "docetl-0.3.0+am.2-py3-none-any.whl", hash = "sha256:73f1f699511cdf7b46838c593c8996cea82d2fbf303345f244a05bf143ca7504" },
+    { filename = "docetl-0.3.0+am.6-py3-none-any.whl", hash = "sha256:81ada13a529ee9304c574153854ae7f6e7bb614bf272d1c5a736b18b57f34bda" },
 ]
 
 [package.metadata]

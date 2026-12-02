@@ -28,7 +28,7 @@ make_evaluator(bindings, *, report)  # CompilationQuery -> SampleEvaluation | No
 `read_bundle`. Reuse the existing LOCOMO, LongMemEval, or MemoryAgentBench dataset
 loaders and their normalized bundles rather than adding another raw-data parser.
 `conversation` is the bundle's `case_id`. `inputs` is an explicit mapping from the
-exported query's dataset names to captured or otherwise caller-prepared tables;
+exported query's dataset names to captured tables, record lists or JSON scalars;
 the helper does not guess maintenance state from conversation messages.
 
 `prepare_sample` attaches that case's normalized events and questions under
@@ -43,11 +43,12 @@ Task-specific preparation/scoring validates checks such as
 **any evidence mapping**, including `{"expected_count": 2}`. No check schema, QA
 labels, or source-reference requirement is imposed on unrelated evaluators.
 
-Claude samples distinguish row-wise extraction from full Topics maintenance in
-`source_notes`, alongside the actual query instructions. Checks specify the
+Claude samples record the actual query and distinguish row-wise extraction,
+membership/state maintenance and Topics outputs in `source_notes`. Checks specify the
 required meaning, not target wording: source support alone does not make a fact
-mandatory, and QA cannot add requirements to the query. Maintenance preserves
-unrelated old information; it is not another extraction pass over the old table.
+mandatory, and QA cannot add requirements to the query. Maintenance follows the
+selected query's contract; old Topics maintenance is not another extraction
+pass over the old table.
 Judge reasons must identify lost meaning, not differences in headings or prose.
 `quality` remains the supplied-check pass fraction; `eligible` separately records
 the existing factual/attribution/preservation gates. Neither field alone means
@@ -219,23 +220,46 @@ Task-specific Claude scoring and dataset selection have their own modules/tests.
 
 `configs/claude_v2.json` is a task-specific selection, not a generic dataset
 default. It specifies source paths, conversations/splits, contiguous event
-blocks, QA references and human-reviewed checks. Edit the input paths for your
-machine; the pinned public LoCoMo source can be obtained with the existing
-`ensure_locomo_dataset` helper. No paid model is needed to prepare this artifact:
+blocks, QA references and human-reviewed checks. Copy it to an external run
+configuration, set the input paths and select captures matching the current
+query (see below). The pinned public LoCoMo source can be obtained with the
+existing `ensure_locomo_dataset` helper. Preparation does not call a model:
 
 ```sh
 python -m tools.evaluation.moar_dataset.claude_v2 \
-  --config tools/evaluation/moar_dataset/configs/claude_v2.json \
+  --config /path/outside/repo/run-config.json \
   --output /path/outside/repo/claude-v2
 ```
 
-The current selection produces 13 raw-input extraction samples and 3 verified
-historical Topics Q-prime captures. All 16 use real compiled queries. It records
-4 pending groups for new Q-prime capture; raw messages cannot provide generated
-old Topics offline. The historical captures are trusted local pickle archives,
-not arbitrary downloaded files. Their inputs are cross-checked against selected
-JSON records; their outputs are not copied as targets. Removing `historical`
-from the configuration prepares only source-derived samples.
+The versioned selection retains 13 raw-input extraction samples and references
+to 3 legacy Topics Q-prime captures. Preserve that configuration as historical
+evidence. For the current Claude declaration, use an external run configuration
+with `historical: []` until matching new captures exist. Raw messages still
+prepare extraction inputs; generated rows, memberships and state are marked
+`awaiting_capture` for each actual semantic query, not invented from QA.
+
+After Agent planning, pass its actual compilation tasks to the same preparer:
+
+```python
+from agent_memory.compilation import compile_policy
+from agent_memory.adapters.docetl.compiled import compilation_queries
+from tools.evaluation.moar_dataset.claude_v2 import prepare
+
+tasks = compilation_queries(compile_policy(ClaudeMemory, rules=rules))
+prepare(run_config, output_directory, queries=tasks)
+```
+
+Omitting `queries` uses Claude's declared default rules without invoking Agent.
+Captured inputs must match the supplied query; an old join-map capture is not a
+sample for a new membership query. Trusted local capture archives are checked
+against their JSON inspection records; historical outputs are not copied as
+targets. Frame-sensitive executions use `capture_inputs` and `prepare_sample`
+in memory, not JSON round-tripping (see above).
+
+The existing Claude scorer evaluates extraction/Topics rows, not memberships
+or state. Bind the appropriate task scorer through `SampleEvaluation` for
+those queries; this preparation change neither changes historical scores nor
+adds a generic judge.
 
 Conversation `conv-26` is development data, `conv-30` and `conv-41` are search
 data, and `conv-42` is validation data. This is conversation-disjoint within v2,

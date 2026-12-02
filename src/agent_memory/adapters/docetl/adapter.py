@@ -21,6 +21,8 @@ from agent_memory.adapters.docetl.context import (
 )
 from agent_memory.adapters.docetl.sem_flat_map import execute_sem_flat_map
 from agent_memory.adapters.docetl.grouping import execute_groupby, execute_reduce
+from agent_memory.adapters.docetl.maintenance import execute_composable, execute_stateful
+from agent_memory.adapters.stateful import finalize_stateful
 from agent_memory.adapters.docetl.sem_filter import execute_sem_filter
 from agent_memory.adapters.docetl.sem_join import execute_sem_join
 from agent_memory.adapters.docetl.sem_map import execute_sem_map
@@ -77,6 +79,8 @@ class DocetlAdapter:
         }
         if self.config.output_mode is not None:
             settings["output_mode"] = self.config.output_mode
+        if self.config.model_deployments:
+            settings["model_deployments"] = list(self.config.model_deployments)
         if self.config.embedding_model_list:
             settings["embedding_model_list"] = list(self.config.embedding_model_list)
         payload = json.dumps(
@@ -160,6 +164,9 @@ class DocetlAdapter:
             "aggregate_state": self._relational(execute_aggregate_state),
             "aggregate_state_update": self._relational(execute_aggregate_state_update),
             "aggregate_finalize": self._relational(execute_aggregate_finalize),
+            "semantic_composable_update": lambda q, i: execute_composable(q, i, self.execute, self._context),
+            "semantic_stateful_update": lambda q, i: execute_stateful(q, i, self.execute, self._context),
+            "semantic_stateful_finalize": self._relational(finalize_stateful),
         }
 
     def _relational(self, run: Callable[..., Any]) -> Handler:

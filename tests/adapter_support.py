@@ -36,6 +36,55 @@ CANNED_MODEL = "openai/canned-model"
 REAL_RUN_ENV = "AGENT_MEMORY_RUN_DOCETL_E2E"
 
 
+@pytest.fixture
+def fake_model(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
+    """Simulate grouping memberships and capture each partition's input."""
+    from agent_memory.adapters.lotus import membership as impl
+    from agent_memory.adapters.lotus.context import LotusExecutionContext
+
+    calls = []
+    monkeypatch.setattr(LotusExecutionContext, "configure", lambda self: None)
+
+    class Fake:
+        def __init__(self, frame: Any) -> None:
+            self.frame = frame
+
+        def __call__(self, **kwargs: Any) -> SimpleNamespace:
+            assert kwargs.get("system_prompt") is None
+            assert kwargs["shape"] == "array"
+            assert [column.name for column in kwargs["output_cols"]] == [
+                "record",
+                "group",
+            ]
+            assert kwargs["format_example"] == {"record": 0, "group": 0}
+            records = json.loads(self.frame.iloc[0]["records"])
+            calls.append(records)
+            rows = []
+            for record in records:
+                text = record["content"]["message"]
+                if text == "fail":
+                    raise ValueError("deliberate failure")
+                labels = [label for label in ("shipping", "quality") if label in text]
+                if any(
+                    item["content"]["message"] == "quality regroup" for item in records
+                ):
+                    labels = ["quality"]
+                if "exactly one" in kwargs["instruction"]:
+                    labels = labels[:1]
+                for label in labels:
+                    rows.append(
+                        dict(
+                            record=record["record"],
+                            group=("shipping", "quality").index(label),
+                        )
+                    )
+            kwargs["output_validator"](json.dumps({"rows": rows}))
+            return SimpleNamespace(parsed_outputs=[rows])
+
+    monkeypatch.setattr(impl, "StructuredLMExecutor", Fake)
+    return calls
+
+
 def _canned_value(
     schema: Mapping[str, Any],
     key: str,

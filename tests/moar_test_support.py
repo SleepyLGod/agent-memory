@@ -14,8 +14,8 @@ import pandas as pd
 import pytest
 import yaml
 
-from agent_memory import ClaudeMemory, Log
-from agent_memory.policy.logical import QueryExpr
+from agent_memory import ClaudeMemory, Log, Relation
+from agent_memory.policy.logical import MemorySpec, MemoryView, QueryExpr
 
 if TYPE_CHECKING:
     from agent_memory.adapters.docetl.adapter import DocetlAdapter
@@ -361,9 +361,26 @@ def topics_summary(raw: str) -> dict:
     }
 
 
+def legacy_topics_spec() -> MemorySpec:
+    """Declare the legacy API explicitly for existing join-map rewrite tests."""
+    aggregate = ClaudeMemory.topics.expr.inputs[0]
+    group = aggregate.inputs[0].inputs[0]
+    topics = Relation(group.inputs[0]).sem_groupby(
+        membership=None, input_cols=group.params["input_cols"],
+        instruction=group.params["instruction"],
+    ).sem_agg(
+        input_cols=aggregate.params["input_cols"],
+        output_cols={column.name: column.description for column in aggregate.params["output_cols"]},
+        instruction=aggregate.params["instruction"],
+    ).select(["name", "description", "type", "body"])
+    return MemorySpec(ClaudeMemory.log, {"topics": MemoryView("topics", topics.expr)}, {})
+
+
 def topics_case() -> tuple:
-    """Return the real Topics update query, its tables and simulated answers."""
-    plan = ClaudeMemory.differentiate_policy()
+    """Return the legacy join-map update query, its tables and simulated answers."""
+    from agent_memory.planner.differential_policy import PolicyDifferentiator
+
+    plan = PolicyDifferentiator().differentiate(legacy_topics_spec())
     q = next(
         n.maintenance_query for n in plan.nodes.values() if n.query.op == "sem_agg"
     )

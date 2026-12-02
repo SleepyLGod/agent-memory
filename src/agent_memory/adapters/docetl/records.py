@@ -18,12 +18,15 @@ drops an answer that fails validation and says nothing, so the count is the only
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from copy import deepcopy
 from numbers import Integral
 from typing import Any
 
 import pandas as pd
 
 from agent_memory.adapters.docetl.reserved import reject_reserved
+
+PipelineInput = pd.DataFrame | list[dict[str, Any]] | str | int | float | bool | None
 
 
 class FrameRecords(list[dict[str, Any]]):
@@ -42,10 +45,26 @@ class FrameRecords(list[dict[str, Any]]):
                 record[index_key] = label
 
 
-def bind_frames(runner: Any, frames: Mapping[str, pd.DataFrame]) -> None:
-    """Bind frame-backed records after native schema validation normalizes lists."""
-    for name, frame in frames.items():
-        runner._native.pipeline.datasets[name].path = FrameRecords(frame)
+def input_records(value: PipelineInput) -> list[dict[str, Any]]:
+    """Detach an input using the exported table or scalar record convention."""
+    if isinstance(value, pd.DataFrame):
+        value = FrameRecords(value)
+    if isinstance(value, list):
+        records = deepcopy(value)
+        if isinstance(records, FrameRecords):
+            # Pandas deep copies preserve references inside object cells.
+            for column in records.frame.select_dtypes(include="object").columns:
+                records.frame[column] = records.frame[column].map(deepcopy).astype(object)
+        return records
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return [{"value": value}]
+    raise TypeError("pipeline input must be a frame, record list or JSON scalar")
+
+
+def bind_frames(runner: Any, frames: Mapping[str, PipelineInput]) -> None:
+    """Bind inputs after native schema parsing, retaining frame identities."""
+    for name, value in frames.items():
+        runner._native.pipeline.datasets[name].path = input_records(value)
 
 
 def to_records(

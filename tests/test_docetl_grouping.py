@@ -14,7 +14,7 @@ from agent_memory.planner import PolicyDifferentiator
 from agent_memory.policy.logical import ColumnSpec, MemorySpec, MemoryView, QueryExpr
 from agent_memory.policy.schema import output_columns
 from agent_memory.runtime.executor import PolicyExecutor
-from adapter_support import build_adapters, build_docetl_adapter, canned_model
+from adapter_support import build_docetl_adapter, canned_model
 
 
 def test_group_keys_preserve_occurrences_and_exact_integers() -> None:
@@ -40,107 +40,6 @@ def test_group_keys_preserve_occurrences_and_exact_integers() -> None:
         assert len(endpoint.requests) == 1
 
 
-def test_declared_labels_full_and_incremental() -> None:
-    class LabelMemory(am.Memory):
-        log = am.Log({"p": "partition", "note": "note", "source": "source"})
-        groups = log.sem_groupby(
-            input_cols=["note"], partition_by=["p"], instruction="Classify {note}.",
-            labels={"work": "Professional activity", "home": "Household activity"},
-            label_col="category",
-        ).agg(
-            am.sem_agg(
-                input_cols=["note"], output_cols={"note": "Representative note"},
-                instruction="Keep a representative note.",
-            ),
-            am.array_agg(columns=["source"], output_col="members"),
-        )
-
-    q = LabelMemory.spec().views["groups"].query
-    first = pd.DataFrame(
-        [("a", "WORK_NOTE", "s1"), ("b", "WORK_NOTE", "s2"),
-         ("a", "WORK_NOTE", "s1"), ("a", "HOME_NOTE", "s3")],
-        columns=["p", "note", "source"], index=pd.Index([7, 7, 7, 9]),
-    )
-    added = first.iloc[:1].assign(source="s4")
-
-    def label(raw: str) -> str:
-        prompt = json.loads(raw)["messages"][-1]["content"]
-        assert "Professional activity" in prompt and "Household activity" in prompt
-        return "unknown" if "BAD_NOTE" in prompt else "work" if "WORK_NOTE" in prompt else "home"
-
-    def normalized(frame: pd.DataFrame) -> list:
-        return sorted((r.p, r.note, sorted(m["source"] for m in json.loads(r.members)))
-                      for r in frame.itertuples())
-
-    with canned_model(map_answers={
-        "category": label,
-        "note": lambda raw: "WORK_NOTE" if "WORK_NOTE" in raw else "HOME_NOTE",
-        "is_match": lambda raw: not ("WORK_NOTE" in raw and "HOME_NOTE" in raw),
-    }) as endpoint:
-        adapter = build_docetl_adapter(endpoint.base_url)
-        assert adapter.execute(q, {"log": first.iloc[:0]}).empty
-        assert not endpoint.requests
-        grouped = adapter.execute(q.inputs[0], {"log": first})
-        pd.testing.assert_frame_equal(grouped[first.columns], first)
-        assert grouped["category"].tolist() == ["work", "work", "work", "home"]
-        assert grouped[GROUP_ID_COLUMN].tolist() == [0, 2, 0, 1]
-        executor = PolicyExecutor(LabelMemory.differentiate_policy(), adapter=adapter)
-        executor.apply_delta(first)
-        initial = executor.read_view("groups")
-        expected = [("a", "HOME_NOTE", ["s3"]), ("a", "WORK_NOTE", ["s1", "s1"]),
-                    ("b", "WORK_NOTE", ["s2"])]
-        assert normalized(initial) == normalized(adapter.execute(q, {"log": first})) == expected
-        with pytest.raises(ValueError, match="unknown"):
-            executor.apply_delta(added.assign(note="BAD_NOTE"))
-        pd.testing.assert_frame_equal(executor.read_view("groups"), initial)
-        executor.apply_delta(added)
-        expected[1] = ("a", "WORK_NOTE", ["s1", "s1", "s4"])
-        full = adapter.execute(q, {"log": pd.concat([first, added])})
-        assert normalized(executor.read_view("groups")) == normalized(full) == expected
-
-
-@pytest.mark.parametrize("partitions", [None, ("p", "region")])
-def test_declared_labels_match_lotus(partitions: tuple[str, ...] | None) -> None:
-    log = am.Log({"p": "partition", "region": "region", "note": "note"})
-    q = log.sem_groupby(
-        input_cols=["note"], partition_by=partitions, instruction="Classify the note.",
-        labels={"work": "Professional", "home": "Household"},
-    ).expr
-    rows = pd.DataFrame(
-        [("a", 1, "X"), ("b", 1, "Y"), ("a", 2, "X"), ("a", 1, "X")],
-        columns=["p", "region", "note"],
-    )
-    with canned_model(map_answers={"_label": "home"},
-                      answer_markers={"Declared labels:": "_label"}) as endpoint:
-        lotus, docetl = build_adapters(endpoint.base_url)
-        reference = lotus.execute(q, {"log": rows})
-        actual = docetl.execute(q, {"log": rows})
-        pd.testing.assert_frame_equal(actual, reference)
-        assert actual["_label"].tolist() == ["home"] * 4
-        assert actual[GROUP_ID_COLUMN].tolist() == ([1, 3, 5, 1] if partitions else [1] * 4)
-        before = len(endpoint.requests)
-        with pytest.raises(ValueError, match="_label"):
-            docetl.execute(q, {"log": rows.assign(_label="already here")})
-        assert len(endpoint.requests) == before
-
-
-def test_label_map_out_of_order_and_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    q = am.Log({"note": "note"}).sem_groupby(
-        input_cols=["note"], instruction="Classify.", labels={"x": "X", "y": "Y"},
-    ).expr
-    rows = pd.DataFrame({"note": ["x", "y"]}, index=pd.Index([7, 7]))
-    adapter = build_docetl_adapter("http://127.0.0.1:1")
-    results = [{"__index__": 1, "_label": "y"}, {"__index__": 0, "_label": "x"}]
-    monkeypatch.setattr(adapter._context, "run_operation", lambda *args: results)
-    frame = adapter.execute(q, {"log": rows})
-    assert list(zip(frame.note, frame["_label"], strict=True)) == [("x", "x"), ("y", "y")]
-    results.pop()
-    with pytest.raises(RuntimeError, match="missing"):
-        adapter.execute(q, {"log": rows})
-
-
 def _grouped_subtree(q: QueryExpr) -> QueryExpr:
     if q.op in {"agg", "sem_agg"} and q.inputs[0].op == "sem_groupby":
         return q
@@ -149,7 +48,9 @@ def _grouped_subtree(q: QueryExpr) -> QueryExpr:
 
 @pytest.mark.parametrize("view", ["topics", "entities", "facts"])
 def test_policy_grouped_subtree_and_maintenance(view: str) -> None:
-    spec = (am.ClaudeMemory if view == "topics" else am.ZepMemory).spec()
+    from moar_test_support import legacy_topics_spec
+
+    spec = legacy_topics_spec() if view == "topics" else am.ZepMemory.spec()
     root = (
         spec.private_relations["_deduplicated_facts"]
         if view == "facts"

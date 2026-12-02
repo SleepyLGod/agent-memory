@@ -1,6 +1,6 @@
 """Provider parameter validation and scoped options for native MOAR calls."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 from copy import deepcopy
@@ -29,10 +29,13 @@ _users = 0
 _patches: ExitStack | None = None
 
 
-def validate_parameters(model: str, params: Mapping[str, Any]) -> None:
+def validate_parameters(model: str, params: Mapping[str, Any], *,
+                        model_deployments: Sequence[Mapping[str, Any]] = ()) -> None:
     """Accept provider generation options without credentials or protocol overrides."""
     if not params:
         return
+    model = next((item["litellm_params"]["model"] for item in model_deployments
+                  if item["model_name"] == model), model)
     params = deepcopy(dict(params))
     canonical = model.replace("openai/responses/", "openai/", 1)
     canonical = canonical.replace("am_deepseek_planner/", "deepseek/", 1)

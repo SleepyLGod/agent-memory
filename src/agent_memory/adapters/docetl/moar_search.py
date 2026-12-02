@@ -505,7 +505,9 @@ class AdaptedSearch(MOARSearch):
                         f"candidate operator {op['name']!r} model {model!r} "
                         "is outside the configured choices"
                     )
-                validate_parameters(cast(str, model), op.get("litellm_completion_kwargs", {}))
+                validate_parameters(cast(str, model), op.get("litellm_completion_kwargs", {}),
+                    model_deployments=body_at(config, scope).get(
+                        "model_deployments", config.get("model_deployments", [])))
             for cfg in [op, *op.get("prompts", [])]:
                 if "gleaning" in cfg:
                     reviewer = cfg["gleaning"].get("model")

@@ -72,6 +72,7 @@ class DocetlExecutionConfig:
     # Optional native protocol/resources; omitted settings preserve existing execution.
     output_mode: str | None = None
     embedding_model_list: Sequence[dict[str, Any]] = field(default_factory=tuple)
+    model_deployments: Sequence[dict[str, Any]] = field(default_factory=tuple)
 
     # --- operation-scoped defaults: merged into every op spec by `with_op_defaults`.
     # Reason: a failing row fails the run instead of disappearing.
@@ -131,6 +132,12 @@ class DocetlExecutionConfig:
             config["embedding_model_list"] = EmbeddingResources(
                 list(self.embedding_model_list)
             ).deployments
+        if self.model_deployments:
+            from am_docetl_runner.completions import CompletionResources
+
+            config["model_deployments"] = CompletionResources(
+                list(self.model_deployments)
+            ).deployments
         return config
 
 
@@ -155,7 +162,8 @@ class DocetlExecutionContext:
             from docetl.runner import DSLRunner
 
             self._handle = DSLRunner(self.config.runner_config(self.model))
-            if self.config.output_mode is not None or self.config.embedding_model_list:
+            if (self.config.output_mode is not None or self.config.embedding_model_list
+                    or self.config.model_deployments):
                 from am_docetl_runner.embeddings import configure_embeddings
                 from am_docetl_runner.outputs import configure_execution_api
 

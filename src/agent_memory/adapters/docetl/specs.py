@@ -16,7 +16,7 @@ def op_config(
     name: str,
     op_type: str,
     prompt: str,
-    schema: Mapping[str, str],
+    schema: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Return one semantic DocETL op spec: the frame every build_*_config fills in."""
 

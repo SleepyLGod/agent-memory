@@ -25,7 +25,7 @@ def test_exported_predicate_contract(op: str, verdict: bool | str | None) -> Non
     if op == "group":
         q = (
             Log({"text": "string"})
-            .sem_groupby(input_cols=["text"], instruction="Group matching {text}")
+            .sem_groupby(input_cols=["text"], instruction="Group matching {text}", membership=None)
             .expr
         )
         inputs = {"log": pd.DataFrame({"text": ["A", "B"]})}

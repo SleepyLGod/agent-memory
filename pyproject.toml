@@ -8,9 +8,10 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "docetl==0.3.0+am.2",
+    "docetl==0.3.0+am.6",
     "dspy>=3.2.0",
     "json5>=0.14.0",
+    "jsonschema>=4.0",
     "lotus-ai==1.1.4",
     "nltk>=3.9.1",
     "openai==2.36.0",
@@ -37,7 +38,7 @@ am_topk = "agent_memory.adapters.docetl.strict_topk:StrictTopK"
 am_equijoin = "agent_memory.adapters.docetl.graph_predicates:GraphEquijoin"
 
 [project.optional-dependencies]
-named-graph = ["am-docetl-runner==0.1.2"]
+named-graph = ["am-docetl-runner==0.1.6"]
 benchmarks = [
   "editdistance>=0.8.1",
   "pyarrow>=18.0.0",
@@ -61,7 +62,7 @@ members = ["packages/am-docetl-runner"]
 
 [tool.uv.sources]
 am-docetl-runner = { workspace = true }
-docetl = { path = "packages/docetl-extension/wheels/docetl-0.3.0+am.2-py3-none-any.whl" }
+docetl = { path = "packages/docetl-extension/wheels/docetl-0.3.0+am.6-py3-none-any.whl" }
 
 [dependency-groups]
 dev = [
@@ -80,6 +81,15 @@ target-version = "py312"
 [tool.pyright]
 pythonVersion = "3.12"
 include = [
+    "src/agent_memory/maintenance.py",
+    "src/agent_memory/planning.py",
+    "src/agent_memory/adapters/lotus/stateful.py",
+    "tests/test_stateful_maintenance.py",
+    "src/agent_memory/adapters/lotus/composable.py",
+    "src/agent_memory/adapters/lotus/ranking_validation.py",
+    "src/agent_memory/memories/claude",
+    "tests/test_composable.py",
+    "tests/test_ranking_validation.py",
     "src/agent_memory/evaluation/agent_memory_drivers.py",
     "src/agent_memory/evaluation/artifacts.py",
     "src/agent_memory/evaluation/bundle.py",

@@ -376,13 +376,23 @@ mode comes from the terminal target. Explicit candidate output modes remain
 explicit. Arbitrary rewrites without a source can use valid native defaults;
 missing old settings alone is not an execution error.
 
-`AdaptedSearch(model_deployments=...)` and the experiment's `--model-deployments`
-accept LiteLLM deployment records for planning. They share deployment parsing,
-environment credential resolution and prices with embedding resources. The same
-declarations are supplied to `RequestBudget`; native planning and directive calls
-use the bound Router inside the existing call context. Current deployment support
-is synchronous OpenAI-compatible chat completions, not an arbitrary provider
-protocol adapter. Existing unbound official-provider routes are unchanged.
+`DocetlExecutionConfig(model_deployments=...)` and
+`AdaptedSearch(model_deployments=...)` accept the same LiteLLM deployment records
+for execution and planning. They reuse deployment parsing, environment credential
+resolution and prices with embedding resources. Supply these same declarations
+to `RequestBudget` and any external judge. Native planning and directive calls
+use the existing scoped Router; native answers and gleaning use an instance-level
+binding for their actual model. Direct execution, exported plans, frozen plans
+and child runners retain the binding. Unbound models keep their existing route
+and explicit native fallback configuration; a bound service failure has no
+alternate route. Configured resource identities namespace native answer caches,
+without changing keys for unconfigured calls or exposing credential values.
+
+Current deployment support is synchronous OpenAI-compatible chat completions,
+not an arbitrary provider protocol adapter. Endpoints must accept the requested
+parameters and answer protocol; the adapter does not silently remove parameters.
+Explicit zero API rates are supported, but do not represent free compute or a
+zero-cost subscription. Token usage and request counts remain separate evidence.
 
 Resolve explicit and automatic embedding blocking use the configured embedding
 resource and native algorithm. Arbitrary rewrite generation receives available

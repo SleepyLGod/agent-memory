@@ -1,6 +1,7 @@
 """The row correspondence required when a prepared plan returns to AM."""
 
 from copy import deepcopy
+from collections.abc import Mapping
 from typing import Any
 
 import pandas as pd
@@ -11,7 +12,7 @@ from agent_memory.policy.logical import QueryExpr
 from agent_memory.policy.schema import output_columns
 from agent_memory.runtime.window import WINDOW_SOURCE_INPUT
 
-from .records import FrameRecords, bind_frames, publish_rows, require_one_record_per_row, source_positions
+from .records import FrameRecords, PipelineInput, bind_frames, input_records, publish_rows, require_one_record_per_row, source_positions
 
 
 def with_frame_result(config: dict, query: QueryExpr) -> dict:
@@ -73,7 +74,7 @@ def with_frame_result(config: dict, query: QueryExpr) -> dict:
     return config
 
 
-def bind_frame_result(runner: Any, frames: dict[str, pd.DataFrame] | None = None) -> pd.DataFrame | None:
+def bind_frame_result(runner: Any, frames: Mapping[str, PipelineInput] | None = None) -> pd.DataFrame | None:
     """Bind a detached source with positional identity; keep the user's frame intact."""
     contract = runner.config.get("am_frame_result")
     if frames is None:
@@ -87,14 +88,17 @@ def bind_frame_result(runner: Any, frames: dict[str, pd.DataFrame] | None = None
     source = None
     if contract is not None:
         name, key = contract["source"], contract["key"]
-        source = frames[name]
+        value = frames[name]
+        source = (value if isinstance(value, pd.DataFrame) else value.frame
+                  if isinstance(value, FrameRecords) else
+                  pd.DataFrame(value, columns=contract["source_columns"], dtype=object))
         for field in (key, contract["index_key"]):
             if field in source.columns:
                 raise ValueError(f"input contains the prepared plan's row identity field {field!r}")
         detached = source.copy()
         detached[key] = range(len(source))
-        runner._native.pipeline.datasets[name].path = FrameRecords(
-            detached, index_key=contract["index_key"])
+        runner._native.pipeline.datasets[name].path = input_records(FrameRecords(
+            detached, index_key=contract["index_key"]))
         bound.pop(name)
     bind_frames(runner, bound)
     return source

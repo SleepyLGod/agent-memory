@@ -19,13 +19,14 @@ _MODEL_METADATA = {
            "max_input_tokens": input_tokens}
     for name, input_tokens in (("gpt-6.1-terra", 1050000), ("gpt-6.2-sol", 922000))
 }
+_MODEL_METADATA["gpt-6.1-terra"]["supports_tool_choice"] = True
 
 
-def _complete_model_metadata(model: str) -> None:
+def complete_model_metadata(model: str) -> None:
     """Fill verified catalog omissions without replacing prices or known fields."""
     if not model.startswith("openai/"):
         return
-    name = model.removeprefix("openai/")
+    name = model.removeprefix("openai/").removeprefix("responses/")
     with _lock:
         entry = litellm.model_cost.get(name, {})
         missing = {k: v for k, v in _MODEL_METADATA.get(name, {}).items() if entry.get(k) is None}
@@ -46,7 +47,7 @@ def validate_mode(model: str, mode: str, params: dict) -> None:
         raise ValueError(f"unsupported DocETL output mode: {mode}")
     canonical = model.replace("openai/responses/", "openai/", 1)
     canonical = canonical.replace(f"{_PROVIDER}/", "deepseek/", 1)
-    _complete_model_metadata(canonical)
+    complete_model_metadata(canonical)
     if mode == "structured_output":
         if not litellm.supports_response_schema(
             model=canonical, custom_llm_provider=params.get("custom_llm_provider")

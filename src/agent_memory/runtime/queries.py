@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from agent_memory.planner.differential_policy import DifferentialNode
-from agent_memory.policy.logical import MemorySpec, QueryExpr, UserQuery
+from agent_memory.planner.differential_policy import DifferentialNode, DifferentiatedPolicy
+from agent_memory.policy.logical import QueryExpr, UserQuery
 from agent_memory.policy.schema import output_columns
 
 
@@ -36,35 +36,38 @@ def _bind_user_query_value(value: Any, text: str) -> Any:
     return value
 
 
-def bind_materialized_columns(query: QueryExpr, spec: MemorySpec) -> QueryExpr:
-    """Fill missing public-view leaf columns from the declared memory spec."""
+def bind_materialized_columns(query: QueryExpr, policy: DifferentiatedPolicy) -> QueryExpr:
+    """Fill missing public-view leaf columns from the compiled policy."""
 
     if query.op == "materialized_view" and "columns" not in query.params:
         name = str(query.params["name"])
-        if name in spec.views:
+        if name in policy.spec.views:
             return QueryExpr(
                 op="materialized_view",
                 params={
                     "name": name,
-                    "columns": query_output_columns(spec.views[name].query, spec),
+                    "columns": query_output_columns(policy.spec.views[name].query, policy),
                 },
             )
         return query
     return QueryExpr(
         op=query.op,
-        inputs=tuple(bind_materialized_columns(item, spec) for item in query.inputs),
+        inputs=tuple(bind_materialized_columns(item, policy) for item in query.inputs),
         params=query.params,
     )
 
 
-def query_output_columns(query: QueryExpr, spec: MemorySpec) -> list[str]:
-    """Infer output columns, resolving public materialized-view leaves."""
+def query_output_columns(query: QueryExpr, policy: DifferentiatedPolicy) -> list[str]:
+    """Infer output columns, resolving compiled public-view schemas."""
+    for name, view in policy.spec.views.items():
+        if query == view.query:
+            return list(policy.nodes[policy.view_outputs[name]].output_columns)
     if query.op == "materialized_view" and "columns" not in query.params:
         name = str(query.params["name"])
-        if name not in spec.views:
+        if name not in policy.spec.views:
             raise KeyError(f"Unknown materialized view {name!r}")
-        return query_output_columns(spec.views[name].query, spec)
-    return list(output_columns(bind_materialized_columns(query, spec)))
+        return query_output_columns(policy.spec.views[name].query, policy)
+    return list(output_columns(bind_materialized_columns(query, policy)))
 
 
 def over_update_query(

@@ -4,7 +4,8 @@ import pandas as pd
 import pytest
 
 from adapter_support import build_docetl_adapter, canned_model
-from agent_memory import ClaudeMemory
+from agent_memory.planner.differential_policy import PolicyDifferentiator
+from moar_test_support import legacy_topics_spec
 from agent_memory.adapters.docetl.adapter import DocetlAdapter
 from agent_memory.adapters.docetl.prompt import compared_columns, join_slot
 from agent_memory.adapters.docetl.sem_join import _join_params, build_verdict_config
@@ -31,7 +32,7 @@ def _run(
 @pytest.mark.parametrize("name", ["project-A", "project-B"])
 def test_unmatched_topics_are_not_recoverable_from_verdicts(name: str) -> None:
     """Same empty native outputs, different required results of the real Q'."""
-    plan = ClaudeMemory.differentiate_policy()
+    plan = PolicyDifferentiator().differentiate(legacy_topics_spec())
     q = next(
         n.maintenance_query for n in plan.nodes.values() if n.query.op == "sem_agg"
     )

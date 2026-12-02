@@ -18,7 +18,7 @@ else
 fi
 mkdir -p "$work/source"
 git -C "$upstream" archive "$base" | tar -x -C "$work/source"
-git -C "$work/source" apply "$root/packages/docetl-extension/docetl-0.3.0-am.2.patch"
+git -C "$work/source" apply "$root/packages/docetl-extension/docetl-0.3.0-am.6.patch"
 uv venv --no-project --python 3.12 "$work/build-env"
 py="$work/build-env/bin/python"
 uv pip install --python "$py" hatchling==1.27.0 packaging==26.2 pathspec==1.1.1 \

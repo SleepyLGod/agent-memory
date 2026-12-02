@@ -209,8 +209,30 @@ class PolicyExecutor:
                 updates[node_id] = NodeOutputUpdate.between(old_state, old_state.copy())
                 continue
 
-            if node.execution_kind == "deterministic":
+            if node.execution_kind in {"deterministic", "semantic_fallback"}:
                 next_state = self._execute_deterministic(node_id, staged_node_state)
+            elif node.execution_kind in {"semantic_composable", "semantic_stateful"}:
+                if node.maintenance_query is None:
+                    raise RuntimeError("semantic maintenance node requires a maintenance plan")
+                parent_id = node.input_node_ids[0]
+                update = parent_updates[0]
+                next_state = self.adapter.execute(
+                    node.maintenance_query,
+                    {
+                        parent_id: update.output_rows,
+                        node_id: old_state,
+                        f"{parent_id}__inserted": update.inserted_rows,
+                        f"{parent_id}__retracted": update.retracted_rows,
+                        "__group_generation": (
+                            allocate(node_id)
+                            if node.query.op == "sem_groupby" or (
+                                node.execution_kind == "semantic_stateful"
+                                and node.query.inputs[0].op == "sem_groupby"
+                            )
+                            else None
+                        ),
+                    },
+                )
             elif node.execution_kind == "algebraic_state":
                 next_state = self._execute_algebraic_state(
                     node_id,
@@ -309,9 +331,7 @@ class PolicyExecutor:
             "next_occurrence": self._next_occurrence,
         }
         if adapter_execution_fingerprint:
-            snapshot["adapter_execution_fingerprint"] = (
-                adapter_execution_fingerprint
-            )
+            snapshot["adapter_execution_fingerprint"] = adapter_execution_fingerprint
         if self.storage is not None:
             commit = self._require_storage_commit()
             if commit.is_initial:
@@ -652,9 +672,9 @@ class PolicyExecutor:
         )
 
     def query_output_columns(self, query: QueryExpr) -> list[str]:
-        """Infer output columns, resolving public materialized-view leaves."""
+        """Infer output columns, resolving compiled public-view schemas."""
 
-        return query_output_columns(query, self.spec)
+        return query_output_columns(query, self.policy)
 
     def _execute_deterministic(
         self,
@@ -911,7 +931,7 @@ class PolicyExecutor:
         return _bind_user_query_value(value, text)
 
     def _bind_materialized_columns(self, query: QueryExpr) -> QueryExpr:
-        return bind_materialized_columns(query, self.spec)
+        return bind_materialized_columns(query, self.policy)
 
     def _concat(
         self,

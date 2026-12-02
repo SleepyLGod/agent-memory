@@ -113,6 +113,7 @@ def test_prepare_reuses_bundle_and_separates_inputs_from_evidence(tmp_path: Path
 def test_load_accepts_arbitrary_evidence_and_named_inputs(tmp_path: Path) -> None:
     payload = _payload()
     payload["inputs"]["state"] = [{"id": 7}]
+    payload["inputs"]["generation"] = 3
     payload["parameters"] = {"question": "caller question"}
     manifest = _collection(tmp_path, {"ready.json": payload}, [_record("ready.json")])
     sample = load_sample(tmp_path / "ready.json")
@@ -165,7 +166,7 @@ def test_malformed_generic_inputs_and_manifest_references(tmp_path: Path) -> Non
     payload = _payload()
     payload["inputs"] = {"rows": {"not": "row-list"}}
     manifest = _collection(tmp_path, {"ready.json": payload}, [_record("ready.json")])
-    with pytest.raises(ValueError, match="row lists"):
+    with pytest.raises(ValueError, match="record lists"):
         load_samples(manifest, query="map")
     manifest = _collection(tmp_path, {}, [_record("missing.json")])
     with pytest.raises(FileNotFoundError):
@@ -253,7 +254,7 @@ def test_capture_copies_frames_and_avoids_recursive_or_nested_capture() -> None:
         with pytest.raises(ValueError, match="already active"):
             with capture_inputs(adapter):
                 pytest.fail("nested capture must not start")
-        assert adapter.execute(outer, {"rows": frame}) == "result"
+        assert adapter.execute(outer, {"rows": frame, "generation": 3}) == "result"
     assert adapter.execute == original
     assert len(captured) == 1 and captured[0].query == outer
     copied = captured[0].inputs["rows"]
@@ -264,6 +265,7 @@ def test_capture_copies_frames_and_avoids_recursive_or_nested_capture() -> None:
                             inputs=captured[0].inputs, checks=[])
     rows = sample.inputs["rows"]
     assert isinstance(rows, FrameRecords)
+    assert sample.inputs["generation"] == 3
     copied.iloc[0]["tags"].append("caller")
     assert rows[0]["tags"] == ["original"]
     assert rows.frame.iloc[0]["tags"] == ["original"]

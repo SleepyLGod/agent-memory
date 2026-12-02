@@ -5,8 +5,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 import re
 
-from agent_memory.policy.logical import ColumnSpec
-
 
 PAIRWISE_PLACEHOLDER_PATTERN = re.compile(
     r"(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)(?::(left|right))?\}(?!\})"
@@ -37,27 +35,6 @@ def lower_pairwise_grouping_instruction(
         return column
 
     return PAIRWISE_PLACEHOLDER_PATTERN.sub(replace, instruction)
-
-
-def labeled_groupby_instruction(
-    instruction: str,
-    labels: Sequence[ColumnSpec],
-    label_col: str,
-) -> str:
-    """Append the closed-world label set to a semantic groupby instruction."""
-
-    label_lines = "\n".join(
-        f"- {label.name}: {label.description or label.name}"
-        for label in labels
-    )
-    return (
-        f"{instruction}\n\n"
-        f"Assign each row to exactly one declared label and put it in {label_col}.\n"
-        "Declared labels:\n"
-        f"{label_lines}\n"
-        "Return only one of the declared label names. Do not invent labels. "
-        "If an 'other' bucket is needed, it must be declared as a label."
-    )
 
 
 class UnionFind:

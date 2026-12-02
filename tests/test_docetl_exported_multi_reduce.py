@@ -16,7 +16,7 @@ AdaptedDSLRunner = pytest.importorskip("am_docetl_runner").AdaptedDSLRunner
 class Notes(am.Memory):
     log = am.Log({"p": "partition", "notes": "note", "tags": "tag"})
     groups = log.sem_groupby(
-        input_cols=["notes"], partition_by=["p"], instruction="Group related notes."
+        input_cols=["notes"], partition_by=["p"], instruction="Group related notes.", membership=None,
     ).agg(
         am.sem_agg(
             input_cols=["notes"], output_cols=["notes"], instruction="Collect notes."

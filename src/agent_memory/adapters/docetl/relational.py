@@ -469,7 +469,7 @@ def execute_min(
             )
         rows = [
             {**key_values, output_col: _minimum_value(group, columns)}
-            for key_values, group in _groups_for_aggregate(source)
+            for key_values, group in _groups_for_aggregate(source, source_query)
         ]
         result = pd.DataFrame(rows, columns=[*keys, output_col])
         result[output_col] = pd.Series(
@@ -543,7 +543,7 @@ def execute_agg(
     if source.empty:
         return pd.DataFrame(columns=list(output_columns(query)))
 
-    groups = _groups_for_aggregate(source)
+    groups = _groups_for_aggregate(source, group_query)
     semantic = {
         i: reduce_groups(spec.instruction, spec.input_cols, spec.output_cols, groups, context)
         for i, spec in enumerate(aggregates) if isinstance(spec, SemanticAggregateSpec)

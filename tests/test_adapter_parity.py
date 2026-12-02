@@ -648,6 +648,10 @@ def test_every_supported_op_has_a_parity_case() -> None:
         "aggregate_state",
         "aggregate_state_update",
         "aggregate_finalize",
+        # Cross-backend maintenance cases live in test_docetl_maintenance.py.
+        "semantic_composable_update",
+        "semantic_stateful_update",
+        "semantic_stateful_finalize",
     }
     excused = {
         # the window pair is only legal inside a process_window body, and is covered there

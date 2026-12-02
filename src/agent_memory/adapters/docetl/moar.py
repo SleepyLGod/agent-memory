@@ -1,6 +1,7 @@
 """Evaluate exported AM pipelines as DocETL MOAR candidates."""
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -9,14 +10,15 @@ from am_docetl_runner.embeddings import rebind_embedding_api
 from docetl.moar.Node import Node
 
 from .frame_result import bind_frame_result, restore_frame_result
-from .records import FrameRecords
+from .records import FrameRecords, PipelineInput
 from .relational import _json_default
 from .moar_graph import CandidateGraph
 from .pricing import CostAudit, VERIFIED_ON, register_prices
 
 
 def _run_candidate(
-    node: Node, max_threads: int | None, config: dict | None = None
+    node: Node, max_threads: int | None, config: dict | None = None,
+    *, inputs: Mapping[str, PipelineInput] | None = None,
 ) -> float:
     # MOAR treats -1 as an unscorable run, including a failed retry.
     node.cost = -1.0
@@ -49,7 +51,8 @@ def _run_candidate(
             capture_inputs=isinstance(node, AdaptedCandidate) and node.capture_inputs,
             on_api=attach,
         )
-        source = bind_frame_result(runner) if "am_frame_result" in executable else None
+        source = (bind_frame_result(runner, inputs)
+                  if inputs is not None or "am_frame_result" in executable else None)
         rows, _ = runner.run()
         if source is not None:
             rows = FrameRecords(restore_frame_result(rows, source, executable["am_frame_result"]))

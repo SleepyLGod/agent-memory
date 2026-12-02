@@ -89,7 +89,7 @@ def test_raw_inputs_use_formatter_and_compiled_query_without_future_evidence(
     assert set(sample.inputs) == set(manifest["queries"][ready["query"]]["input_names"])
     assert sample.evidence["instructions"] == claude_v2._instructions(task.query)
     assert "row-wise extraction" in sample.evidence["source_notes"][0]
-    assert manifest["counts"] == {"ready": 1, "awaiting_capture": 4}
+    assert manifest["counts"] == {"ready": 1, "awaiting_capture": 12}
     archived_source = output / manifest["source"]["path"]
     assert archived_source.read_bytes() == Path(config["source_path"]).read_bytes()
     assert json.loads((output / "config.json").read_text())["source_path"] == str(archived_source.resolve())
@@ -117,7 +117,7 @@ def test_questionless_sample_has_no_fabricated_qa(config: dict[str, Any], tmp_pa
     payload = json.loads((tmp_path / "artifact" / ready["path"]).read_text(encoding="utf-8"))
     assert payload["evidence"]["qa_references"] == []
     assert ready["split"] == "custom-split"
-    assert manifest["counts"] == {"ready": 1, "awaiting_capture": 1}
+    assert manifest["counts"] == {"ready": 1, "awaiting_capture": 3}
 
 
 def test_bad_pin_rejected_without_network(config: dict[str, Any], tmp_path: Path) -> None:
@@ -136,8 +136,33 @@ def test_existing_artifact_preserved(config: dict[str, Any], tmp_path: Path) -> 
     assert sentinel.read_text(encoding="utf-8") == "preserve me"
 
 
+def test_selected_rules_define_pending_queries_and_ports(
+    config: dict[str, Any], tmp_path: Path,
+) -> None:
+    from agent_memory.planner.rules import DifferentialRules
+
+    rules = DifferentialRules(sem_groupby_rule="group-composable", sem_agg_rule="agg-composable")
+    tasks = claude_v2.compilation_queries(claude_v2.compile_policy(claude_v2.ClaudeMemory, rules=rules))
+    manifest = claude_v2.prepare(config, tmp_path / "artifact", queries=tasks)
+    assert set(manifest["queries"]) == {query_digest(task.query) for task in tasks}
+    updates = [task for task in tasks if task.query.op == "semantic_composable_update"]
+    assert len(updates) == 2
+    for task in updates:
+        digest = query_digest(task.query)
+        expected_ports = set(claude_v2.DocetlAdapter().export_pipeline(task.query)["datasets"])
+        assert set(manifest["queries"][digest]["input_names"]) == expected_ports
+        assert all(record["status"] == "awaiting_capture" and record["path"] is None
+                   for record in manifest["samples"] if record["query"] == digest)
+        assert task.node is not None
+        assert manifest["queries"][digest]["output_columns"] == list(task.node.output_columns)
+
+
 def test_historical_inputs_verified_not_used_as_gold(config: dict[str, Any], tmp_path: Path) -> None:
-    task = next(t for t in claude_v2.compilation_queries(claude_v2.compile_policy(claude_v2.ClaudeMemory))
+    from agent_memory.planner.differential_policy import PolicyDifferentiator
+    from moar_test_support import legacy_topics_spec
+
+    tasks = claude_v2.compilation_queries(PolicyDifferentiator().differentiate(legacy_topics_spec()))
+    task = next(t for t in tasks
                 if t.kind == "maintenance" and t.query.op == "let")
     digest = query_digest(task.query)
     source = claude_v2.load_locomo_sample(Path(config["source_path"]), sample_index=0)
@@ -160,15 +185,17 @@ def test_historical_inputs_verified_not_used_as_gold(config: dict[str, Any], tmp
                  "capture_index": 0, "capture_query": digest, "event_id": "D1:1",
                  "sample_path": str(saved)}
     config.update(raw_samples=[], historical=[selection], capture_path=str(raw))
-    manifest = claude_v2.prepare(config, tmp_path / "artifact")
+    with pytest.raises(ValueError, match="capture query differs"):
+        claude_v2.prepare(config, tmp_path / "wrong-query")
+    manifest = claude_v2.prepare(config, tmp_path / "artifact", queries=[task])
     ready = manifest["samples"][0]
     payload = json.loads((tmp_path / "artifact" / ready["path"]).read_text(encoding="utf-8"))
     assert payload["inputs"] == inputs
-    assert payload["evidence"]["topics_inputs"] == {"old_topics": [], "new_rows": inputs[new_name]}
-    assert "complete updated Topics table" in payload["evidence"]["source_notes"][0]
+    assert "topics_inputs" not in payload["evidence"]
+    assert "complete query's declared task" in payload["evidence"]["source_notes"][0]
     assert payload["evidence"]["instructions"] == claude_v2._instructions(task.query)
     assert "HISTORICAL OUTPUT" not in json.dumps(payload)
     assert ready["capture_ref"]["index"] == 0
     saved.write_text(json.dumps({"name": "D1:1", "inputs": {}}), encoding="utf-8")
     with pytest.raises(ValueError, match="disagree"):
-        claude_v2.prepare(config, tmp_path / "bad-artifact")
+        claude_v2.prepare(config, tmp_path / "bad-artifact", queries=[task])

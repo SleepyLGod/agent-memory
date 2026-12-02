@@ -83,11 +83,12 @@ def _sample(payload: Mapping[str, Any]) -> EvaluationSample:
     if not isinstance(name, str) or not name:
         raise ValueError("sample name must be nonempty")
     if not isinstance(inputs, Mapping) or any(
-        not isinstance(key, str) or not key or not isinstance(rows, (list, pd.DataFrame))
+        not isinstance(key, str) or not key
+        or not (rows is None or isinstance(rows, (list, pd.DataFrame, str, int, float, bool)))
         or (isinstance(rows, list) and any(not isinstance(row, Mapping) for row in rows))
         for key, rows in inputs.items()
     ):
-        raise ValueError("inputs must map dataset names to row lists")
+        raise ValueError("inputs must map dataset names to frames, record lists or JSON scalars")
     if not isinstance(evidence, Mapping) or not isinstance(parameters, Mapping):
         raise ValueError("evidence and parameters must be mappings")
     return EvaluationSample(

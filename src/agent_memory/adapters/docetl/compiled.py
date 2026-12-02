@@ -29,7 +29,7 @@ from .moar_budget import RequestBudget
 from .moar_evaluation import SampleEvaluation, select_candidate
 from .moar_graph import CandidateGraph
 from .moar_search import AdaptedSearch
-from .records import FrameRecords
+from .records import FrameRecords, input_records
 
 
 @dataclass(frozen=True)
@@ -67,7 +67,7 @@ def compilation_queries(policy: DifferentiatedPolicy) -> list[CompilationQuery]:
     seen: set[QueryExpr] = set()
 
     def add(q: QueryExpr, node_id: str, kind: str, node: DifferentialNode | None = None) -> None:
-        q = bind_materialized_columns(q, policy.spec)
+        q = bind_materialized_columns(q, policy)
         if q not in seen:
             seen.add(q)
             result.append(CompilationQuery(q, node_id, kind, node))
@@ -78,6 +78,7 @@ def compilation_queries(policy: DifferentiatedPolicy) -> list[CompilationQuery]:
             continue
         if node.execution_kind in {
             "deterministic", "semantic_row", "semantic_state", "relational_state",
+            "semantic_fallback",
         }:
             add(node.query, node_id, "initial", node)
         if node.maintenance_query is not None:
@@ -157,7 +158,7 @@ class CompiledDocetlAdapter:
 
     def execute(self, query: QueryExpr, inputs: Mapping[str, Any]) -> Any:
         """Bind current data and execute the selected plan, or an unoptimized query."""
-        normalized = bind_materialized_columns(query, self._policy.spec)
+        normalized = bind_materialized_columns(query, self._policy)
         for template, plan in self._plans.items():
             parameters: dict[str, Any] = {}
             if not _match(template, normalized, parameters):
@@ -209,7 +210,8 @@ def prepare(policy: DifferentiatedPolicy, adapter: DocetlAdapter, options: MOAR)
             path.write_text(yaml.safe_dump(config, sort_keys=False))
             search = AdaptedSearch(
                 str(path), models=options.models, planning_model=options.planning_model,
-                sample=dict(evaluation.samples[0].inputs), evaluation=evaluation,
+                sample={name: input_records(value) for name, value in evaluation.samples[0].inputs.items()},
+                evaluation=evaluation,
                 metric=evaluation.metric, output_dir=str(work / "search"), budget=budget,
                 **options.search_options,
             )

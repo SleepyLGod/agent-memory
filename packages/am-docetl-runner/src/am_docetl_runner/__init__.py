@@ -143,7 +143,7 @@ class AdaptedDSLRunner:
 
     def child(self, config: dict, scope: str) -> "AdaptedDSLRunner":
         """Create a nested execution sharing observers, not intermediate data."""
-        config = {**{key: self.config[key] for key in ("embedding_model_list",) if key in self.config}, **config}
+        config = {**{key: self.config[key] for key in ("embedding_model_list", "model_deployments") if key in self.config}, **config}
         child = type(self)(config, max_threads=self._native.max_threads,
                            capture_inputs=self._capture_inputs, on_api=self._on_api)
         if self._capture_inputs:

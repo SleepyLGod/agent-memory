@@ -67,7 +67,7 @@ def _freeze(
         nonlocal in_retrieval
         if in_retrieval:
             return direct_execute(query, inputs)
-        normalized = bind_materialized_columns(query, logical.spec)
+        normalized = bind_materialized_columns(query, logical)
         assert normalized in allowed_retrieval, f"uncompiled maintenance fell back: {query.op}"
         in_retrieval = True
         try:
@@ -80,7 +80,7 @@ def _freeze(
     seen: set[str] = set()
 
     def record(query: am.QueryExpr, inputs: Mapping[str, Any]) -> pd.DataFrame:
-        normalized = bind_materialized_columns(query, logical.spec)
+        normalized = bind_materialized_columns(query, logical)
         if normalized in frozen:
             seen.add(frozen[normalized].kind)
         return execute(query, inputs)
@@ -107,13 +107,14 @@ def _frozen_builder[MemoryT: am.Memory](
     return construct, built
 
 
-def _assert_restored(built: list[FrozenRun], *, window: bool = False) -> None:
+def _assert_restored(built: list[FrozenRun], *, window: bool = False, maintenance: bool = True) -> None:
     assert len(built) == 2
     (original, before), (restored, after) = built
     assert restored is not original
     assert restored.maintenance_execution_fingerprint == original.maintenance_execution_fingerprint
     assert before and after
-    assert {"initial", "maintenance"} <= before | after
+    expected = {"initial", "maintenance"} if maintenance else {"initial"}
+    assert expected <= before | after
     if window:
         assert "window_update" in before and "window_update" in after
 
@@ -124,7 +125,7 @@ def test_frozen_claude_add_restore_update_and_query(monkeypatch: pytest.MonkeyPa
         retrieval_texts=("Which deployment topic should I check?",),
     )
     run_claude_lifecycle(monkeypatch, create_memory=construct)
-    _assert_restored(built)
+    _assert_restored(built, maintenance=False)
 
 
 def test_frozen_mem0_add_reopen_restore_and_query(

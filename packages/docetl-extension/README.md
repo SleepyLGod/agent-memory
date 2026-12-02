@@ -1,4 +1,4 @@
-# DocETL initialization hooks
+# DocETL adapter extension
 
 This local wheel extends DocETL 0.3.0 with an optional candidate factory and
 `initialize_model_trials()`. Native defaults still run initialization during
@@ -33,16 +33,48 @@ bare `input` do not count as input-key access. Invalid Jinja raises a validation
 error. This is a common schema fix, not a policy-specific bypass; other native
 validators are unchanged.
 
+The shared output-schema converter also accepts JSON Schema field definitions,
+without changing the existing string shorthand. Native output validation uses
+the existing `jsonschema` dependency for these definitions, retaining nested
+types, nullability and constraints. This carries Agent-declared maintenance
+state without stringifying it or narrowing the Agent API. No provider or
+search algorithm is changed.
+For JSON Schema fields the native parser leaves missing answers missing, rather
+than inserting the legacy `"Not found"` text. Native validation can therefore
+reject an omitted string-valued state as well as an omitted object or array.
+String-shorthand parsing keeps its existing behavior.
+
+The native gleaning loop reports a missing tool answer explicitly after recording
+its usage and cost; it does not interpret text as a tool answer or retry it.
+Its tool definition keeps `additionalProperties: false` inside `parameters`,
+not on the function definition. This removes a misplaced duplicate field without
+relaxing the answer schema or changing the review loop.
+The runner uses its existing capability registration for the actual review model
+as well as the main model. The verified Terra tool-choice capability keeps the
+native `tool_choice="required"` parameter intact without changing LiteLLM.
+
+The native `isolating_subtasks` directive uses the declared subtask `output_keys`
+when no aggregation prompt is supplied. With aggregation it retains the original
+intermediate fields and final Map. Both paths use the native ParallelMap schema
+and execution; missing required output fields remain invalid.
+
 Base upstream commit: `953d0b3fe89794a7c745556480490ddb52435b65`.
 Base `docetl/moar/MOARSearch.py` SHA-256:
 `52ab3e0130e6c4bfaac25f223bb68f6b1090775715df8a391ec17392e320fb5f`.
-Local distribution version: `0.3.0+am.2`.
+The API wrapper also has an optional instance-level `completion_overrides` map.
+Normal answers, gleaning and log-probability calls select by their actual model.
+Unbound models retain the native completion and explicit fallback routing. AM's
+existing resource implementation installs only configured bindings; the native
+prompt, parsing, review loop and accounting order are unchanged.
 
-`docetl-0.3.0-am.2.patch` is the complete cumulative patch. Apply it directly to
-the pinned upstream base; no earlier patch or wheel is required. The superseded
-`am.1` artifacts are archived outside this repository and are not part of delivery.
-The companion runner is versioned `0.1.2` solely to pin this DocETL distribution;
-this dependency metadata update does not change runner execution code.
+Local distribution version: `0.3.0+am.6`.
+
+`docetl-0.3.0-am.6.patch` is the complete cumulative patch. Apply it directly to
+the pinned upstream base; no earlier patch or wheel is required. Superseded
+artifacts are not required to build this version.
+The companion runner is versioned `0.1.6` to require this dependency. Generation
+bindings are inherited by child runners, and configured resource identities
+namespace answer-cache keys. Unconfigured cache keys and graph execution are unchanged.
 
 From the AM repository root, build the dependency before installing or testing:
 
@@ -71,11 +103,24 @@ fixed build dependencies in the uv cache. Missing inputs fail rather than fallin
 back to another upstream version. Build directories are printed for inspection.
 
 Wheel SHA-256:
-`73f1f699511cdf7b46838c593c8996cea82d2fbf303345f244a05bf143ca7504`.
-Reapplying the cumulative patch to a second clean base and rebuilding produced
-the same wheel bytes. Offline regression coverage is in
+`81ada13a529ee9304c574153854ae7f6e7bb614bf272d1c5a736b18b57f34bda`.
+Offline regression coverage is in
 `tests/test_docetl_moar_chunking.py`, including native generation and execution
-for bracket-quoted chunk fields using canned model responses.
+for bracket-quoted chunk fields using canned model responses. Typed state and
+full maintenance execution are covered in `tests/test_docetl_maintenance.py`.
+`tests/test_docetl_output_modes.py` captures the actual Responses request for
+Luna with Terra gleaning and checks completion, refinement, missing tool answers
+and their costs. Its Chat Completions regression also checks that the native
+review tool keeps `additionalProperties` only inside `parameters`.
+`tests/test_docetl_moar_directives.py` generates and executes
+subtasks with and without aggregation; missing final fields still fail. These
+checks use simulated responses, not paid model calls.
+
+On 2026-12-02, clean wheel acceptance rebuilt this dependency from the pinned
+upstream source and passed all 1,133 tests without skips. It also checked default
+installation without the optional runner. Model-bound completion regressions
+cover direct/exported execution, native review, resource-specific cache keys,
+and compiled-plan execution and restoration. No live model calls were made.
 
 The generated wheel remains ignored in `wheels/` and locked by this repository. Installing AM outside this workspace
 requires supplying this wheel along with the AM and runner wheels; it is not

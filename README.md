@@ -64,6 +64,11 @@ print(context)
 it does not generate an answer. Applications can pass that context to their
 own answerer.
 
+The built-in Claude policy directly uses `membership="multiple"`. Its declaration
+is in `memories/claude/policy.py`, with unchanged instructions in `prompts.py`.
+Maintenance rules remain a separate choice; multiple membership does not select
+composable or stateful maintenance automatically.
+
 Inspect the built-in Claude policy and its compiled plan **without model calls**:
 
 ```bash
@@ -88,6 +93,32 @@ adapter = DocetlAdapter(model=baseline_model)
 backend = am.compile(am.ClaudeMemory, adapter=adapter, optimization=None)
 memory = am.ClaudeMemory(adapter=backend)
 ```
+
+When supplying maintenance `rules`, pass the same rules and storage deployment
+to both `am.compile(..., rules=rules, storage=storage)` and
+`Memory(..., rules=rules, storage=storage)`. Both use the same logical compiler;
+preparation without MOAR does not call the maintenance-planning Agent.
+
+The independent grouping API defaults to `membership="single"`; legacy pairwise
+grouping requires explicit `membership=None` or `"exclusive"`. The removed
+`labels` / `label_col` arguments have no compatibility path. Independent grouping
+and composable/stateful maintenance execute through LOTUS or DocETL. DocETL
+exports their explicit model operations and deterministic preparation/publication
+steps using the same maintenance logic. Agent planning still uses the existing
+LOTUS planning interface; the resulting plan can execute with either backend.
+MOAR compilation enumerates the queries these rules actually execute, including
+full recomputation and composable/stateful updates. Evaluation samples may bind
+DataFrames (preserving row identities and types), record lists, or scalar inputs;
+selected plans use the same binding for normal updates. Evaluators remain caller-provided.
+
+For explicit generation services, set `DocetlExecutionConfig(model_deployments=...)`
+with LiteLLM deployment records (`model_name`, `litellm_params`, `model_info`).
+Pass the same records to `MOAR` and `RequestBudget` when using them. Each bound
+model uses its configured endpoint and environment credential reference, including
+review calls and frozen plans. Other models keep their existing API route. A
+bound service failure does not switch to an official API or another model.
+This optional feature requires the named-graph runner; an empty configuration
+does not add a runner requirement. See the [resource contract](docs/design/docetl-search-boundaries.md).
 
 To enable DocETL MOAR search, first install the optional runner:
 

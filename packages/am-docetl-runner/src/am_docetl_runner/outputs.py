@@ -3,6 +3,7 @@
 from copy import deepcopy
 from collections.abc import Iterator
 from functools import wraps
+from hashlib import sha256
 from inspect import signature
 import json
 import os
@@ -10,8 +11,9 @@ from typing import Any, cast
 
 from docetl.operations.utils.validation import validate_output_types
 
-from .providers import planning_route, validate_mode
+from .providers import complete_model_metadata, planning_route, validate_mode
 from .models import execution_models
+from .completions import CompletionResources
 
 _MODE = "am_output_mode"
 _SEMANTIC = {"map", "filter", "reduce", "resolve", "equijoin", "topk", "extract", "parallel_map"}
@@ -62,15 +64,18 @@ def with_output_mode(config: dict, mode: str) -> dict:
 
 def validate_output_modes(config: dict) -> None:
     """Check declared execution models before any node makes a request."""
+    deployments = config.get("model_deployments", [])
+    resources = CompletionResources(deployments) if deployments else None
     for operation in config["operations"]:
         if operation.get("type") == "am_rows" and operation.get("action") == "process_window":
-            validate_output_modes(operation["body"])
+            validate_output_modes({"model_deployments": deployments, **operation["body"]})
             continue
         for child in _semantic_operations(operation):
             mode = child.get("output", {}).get("mode", "tools")
             params = child.get("litellm_completion_kwargs", {})
             for model in execution_models(child, config.get("default_model", "gpt-4o-mini")):
-                validate_mode(cast(str, model), mode, params)
+                actual = resources.model(model) if resources and model in resources.models else model
+                validate_mode(cast(str, actual), mode, params)
 
 
 def configure_execution_api(api: Any) -> None:
@@ -78,13 +83,28 @@ def configure_execution_api(api: Any) -> None:
     if getattr(api, "_am_output_configured", False):
         return
     api._am_output_configured = True
+    deployments = api.runner.config.get("model_deployments", [])
+    resources = CompletionResources(deployments) if deployments else None
+    if resources is not None:
+        resources.bind(api)
     original = api._cached_call_llm
 
     @wraps(original)
     def routed(cache_key: str, model: str, *args: Any, **kwargs: Any) -> Any:
         params = kwargs.get("litellm_completion_kwargs", {})
         mode = kwargs.get("op_config", {}).get("output", {}).get("mode", "tools")
-        validate_mode(model, mode, params)
+        bound_model = resources is not None and model in resources.models
+        validate_mode(resources.model(model) if resources is not None and bound_model else model, mode, params)
+        gleaning = kwargs.get("gleaning_config")
+        review_model = gleaning.get("model", model) if gleaning else model
+        bound_review = resources is not None and review_model in resources.models
+        if gleaning:
+            complete_model_metadata(resources.model(review_model) if resources is not None and bound_review else review_model)
+        if resources is not None:
+            identities = {m: resources.identities[m] for m in (model, review_model)
+                          if m in resources.models}
+            if identities:
+                cache_key = sha256((cache_key + json.dumps(identities, sort_keys=True)).encode()).hexdigest()
         if (
             not api.default_lm_api_base
             and not os.getenv("DEEPSEEK_API_BASE")
@@ -93,9 +113,9 @@ def configure_execution_api(api: Any) -> None:
                 for key in ("api_base", "api_key", "custom_llm_provider")
             )
         ):
-            model = planning_route(model)
-            gleaning = kwargs.get("gleaning_config")
-            if gleaning and gleaning.get("model"):
+            if not bound_model:
+                model = planning_route(model)
+            if gleaning and gleaning.get("model") and not bound_review:
                 kwargs["gleaning_config"] = {
                     **gleaning,
                     "model": planning_route(gleaning["model"]),

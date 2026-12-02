@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from hashlib import sha256
 import json
@@ -12,8 +12,12 @@ from pathlib import Path
 import pickle
 from typing import Any
 
+import pandas as pd
+
 from agent_memory import ClaudeMemory
-from agent_memory.adapters.docetl.compiled import compilation_queries
+from agent_memory.adapters.docetl import DocetlAdapter
+from agent_memory.adapters.docetl.compiled import CompilationQuery, compilation_queries
+from agent_memory.adapters.docetl.records import input_records
 from agent_memory.adapters.docetl.moar_evaluation import EvaluationSample
 from agent_memory.compilation import compile_policy
 from agent_memory.evaluation.bundle import BenchmarkBundle
@@ -75,12 +79,17 @@ def _selection(
     return events, questions
 
 
-def prepare(config: Mapping[str, Any], output_dir: Path) -> dict[str, Any]:
+def prepare(
+    config: Mapping[str, Any], output_dir: Path,
+    *, queries: Sequence[CompilationQuery] | None = None,
+) -> dict[str, Any]:
     """Write a new artifact from pinned raw rows and explicitly selected captures.
 
     Historical pickle input must be a trusted local capture. It is only used to
     verify the selected JSON inputs, never as a source of target outputs.
     The caller owns dependencies and any later execution or model configuration.
+    Pass the compilation_queries of the Agent-selected rules explicitly; the
+    default only compiles Claude's declared rules and never invokes an Agent.
     """
     source_path = Path(config["source_path"])
     source_bytes = source_path.read_bytes()
@@ -90,11 +99,18 @@ def prepare(config: Mapping[str, Any], output_dir: Path) -> dict[str, Any]:
     if output_dir.exists():
         raise FileExistsError(f"refusing to replace an artifact: {output_dir}")
 
-    policy = compile_policy(ClaudeMemory)
-    tasks = compilation_queries(policy)
-    extract = next(t for t in tasks if t.kind == "initial" and t.query.op == "sem_flat_map")
-    update = next(t for t in tasks if t.kind == "maintenance" and t.query.op == "let")
-    queries = {"extract": extract, "topics_update": update}
+    tasks = compilation_queries(compile_policy(ClaudeMemory)) if queries is None else tuple(queries)
+    by_digest = {query_digest(t.query): t for t in tasks}
+    adapter = DocetlAdapter()
+    pipelines = {digest: adapter.export_pipeline(task.query) for digest, task in by_digest.items()}
+    input_names = {digest: list(pipeline["datasets"]) for digest, pipeline in pipelines.items()}
+    columns = {
+        digest: list(task.node.output_columns)
+        if task.kind == "maintenance" and task.node is not None
+        else list(output_columns(task.query))
+        for digest, task in by_digest.items()
+    }
+    extract = next((t for t in tasks if t.kind == "initial" and t.query.op == "sem_flat_map"), None)
     sources, splits = {}, {}
     for item in config["conversations"]:
         index, conversation = item["sample_index"], item["conversation"]
@@ -113,7 +129,15 @@ def prepare(config: Mapping[str, Any], output_dir: Path) -> dict[str, Any]:
         source = sources[selection["sample_index"]]
         events, questions = _selection(source, selection)
         is_capture = "capture_index" in selection
-        task = update if is_capture else extract
+        if is_capture:
+            digest = selection["capture_query"]
+            if digest not in by_digest:
+                raise ValueError("historical capture query differs from supplied compilation")
+            task = by_digest[digest]
+        else:
+            if extract is None:
+                raise ValueError("raw messages require the Claude extraction query")
+            task = extract
         digest = query_digest(task.query)
         provenance = {
             "query": digest, "dataset": "locomo", "conversation": source.sample_id,
@@ -123,14 +147,16 @@ def prepare(config: Mapping[str, Any], output_dir: Path) -> dict[str, Any]:
         }
         if is_capture:
             assert capture_path is not None
-            if digest != selection["capture_query"]:
-                raise ValueError("historical capture query differs from current compilation")
             captured = captures[digest][selection["capture_index"]]
             sample_path = Path(selection["sample_path"])
             saved = json.loads(sample_path.read_text(encoding="utf-8"))
             if captured.name != selection["event_id"] or saved["name"] != captured.name:
                 raise ValueError("historical capture event does not match its explicit reference")
-            if saved["inputs"] != captured.inputs:
+            recorded_inputs = {
+                key: input_records(value) if isinstance(value, pd.DataFrame) else value
+                for key, value in captured.inputs.items()
+            }
+            if saved["inputs"] != recorded_inputs:
                 raise ValueError("selected JSON inputs disagree with raw capture")
             if events[-1].event_id != captured.name:
                 raise ValueError("historical evidence must end at the captured input event")
@@ -152,12 +178,12 @@ def prepare(config: Mapping[str, Any], output_dir: Path) -> dict[str, Any]:
             bindings = _sources(task.query)
             if len(bindings) != 1:
                 raise ValueError("raw extraction must have exactly one source input")
-            name, columns = next(iter(bindings.items()))
+            name, source_columns = next(iter(bindings.items()))
             inputs = {name: [
-                {column: event_to_claude_log_row(event).get(column) for column in columns}
+                {column: event_to_claude_log_row(event).get(column) for column in source_columns}
                 for event in events
             ]}
-        if set(inputs) != set(_sources(task.query)):
+        if set(inputs) != set(input_names[digest]):
             raise ValueError("sample does not bind the compiled query's named inputs")
         if questions:
             bundle = BenchmarkBundle(
@@ -179,12 +205,13 @@ def prepare(config: Mapping[str, Any], output_dir: Path) -> dict[str, Any]:
         evidence = dict(sample.evidence)
         evidence.update(
             instructions=_instructions(task.query),
-            output_columns=list(output_columns(task.query)),
-            required_output_columns=["name", "description", "type", "body"],
+            output_columns=columns[digest],
+            required_output_columns=columns[digest],
+            query=stable_value(task.query),
             source_notes=[
-                ("This query returns the complete updated Topics table: merge related new and "
-                 "old topics, retain unrelated old topics, and include new unmatched topics. "
-                 "It is not a fresh extraction or a global cleanup of the old table."
+                ("Assess this complete query's declared task using its actual named inputs. "
+                 "Membership, state and catalog outputs are not necessarily Topics rows. "
+                 "Generated input rows are data, not gold; historical outputs are excluded."
                  if is_capture else
                  "This is row-wise extraction of candidate memories, not a consolidated "
                  "Topics table. Apply the extraction instruction's inclusion and exclusion "
@@ -192,14 +219,6 @@ def prepare(config: Mapping[str, Any], output_dir: Path) -> dict[str, Any]:
                 *selection.get("source_notes", []),
             ], provenance=provenance,
         )
-        if is_capture:
-            evidence["topics_inputs"] = {
-                "old_topics": inputs[task.node_id],
-                "new_rows": inputs[next(key for key in inputs if key.endswith("__inserted"))],
-            }
-            evidence["source_notes"] = [*evidence["source_notes"],
-                "Generated old/new input rows are data, not gold. Historical outputs are excluded.",
-                "Required checks were selected only for facts present in these actual old/new inputs."]
         validate_evidence(evidence)
         path = f"samples/{selection['name']}.json"
         payloads.append((path, {"name": sample.name, "inputs": sample.inputs,
@@ -210,13 +229,19 @@ def prepare(config: Mapping[str, Any], output_dir: Path) -> dict[str, Any]:
                         "check_count": len(selection["checks"])})
 
     for conversation, split in splits.items():
-        records.append({
-            "path": None, "status": "awaiting_capture", "query": query_digest(update.query),
-            "dataset": "locomo", "conversation": conversation, "split": split,
-            "reason": "New v2 Q-prime requires a real execution capture of generated old Topics "
-                      "and inserted candidate rows. Raw dialogue cannot supply these states offline; "
-                      "no model execution was authorized. Historical captures do not replace it.",
-        })
+        for digest, task in by_digest.items():
+            if task.kind == "retrieval" or task is extract:
+                continue
+            if not any("prompt" in op for op in pipelines[digest]["operations"]):
+                continue
+            if any(r["conversation"] == conversation and r["query"] == digest for r in records):
+                continue
+            records.append({
+                "path": None, "status": "awaiting_capture", "query": digest,
+                "dataset": "locomo", "conversation": conversation, "split": split,
+                "reason": "This query needs its actual execution inputs. Raw dialogue does not "
+                          "supply generated rows, membership or state; no model execution was authorized.",
+            })
     manifest = {
         "version": 2, "samples": records,
         "source": {"path": "source/locomo10.json", "original_path": str(source_path),
@@ -224,10 +249,10 @@ def prepare(config: Mapping[str, Any], output_dir: Path) -> dict[str, Any]:
                    "revision": LOCOMO_COMMIT},
         "queries": {query_digest(t.query): {
             "kind": t.kind, "node_id": t.node_id, "op": t.query.op,
-            "input_names": list(_sources(t.query)),
-            "output_columns": list(output_columns(t.query)),
+            "input_names": input_names[query_digest(t.query)],
+            "output_columns": columns[query_digest(t.query)],
             "query": stable_value(t.query),
-        } for t in queries.values()},
+        } for t in by_digest.values()},
         "counts": dict(Counter(record["status"] for record in records)),
         "ready_input_origins": dict(Counter(r["input_origin"] for r in records if r["status"] == "ready")),
         "split_counts": {split: dict(Counter(r["status"] for r in records if r["split"] == split))

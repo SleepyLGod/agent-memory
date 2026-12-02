@@ -290,6 +290,7 @@ def test_execution_route_is_local_and_preserves_overrides(
     monkeypatch.delenv("DEEPSEEK_API_BASE", raising=False)
     original = Mock(return_value=SimpleNamespace(response=None))
     api = SimpleNamespace(
+        runner=SimpleNamespace(config={}),
         default_lm_api_base=None,
         _cached_call_llm=original,
         parse_llm_response=Mock(),
@@ -315,6 +316,7 @@ def test_execution_route_is_local_and_preserves_overrides(
     api._cached_call_llm("key", "openai/responses/gpt-6-luna")
     assert original.call_args.args == ("key", "openai/responses/gpt-6-luna")
     other = SimpleNamespace(
+        runner=SimpleNamespace(config={}),
         default_lm_api_base="http://local",
         _cached_call_llm=original,
         _call_llm_with_cache=Mock(),
