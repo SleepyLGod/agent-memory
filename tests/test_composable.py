@@ -11,7 +11,7 @@ from agent_memory.adapters.lotus.context import LotusExecutionContext
 from agent_memory.adapters.lotus.sem_join import assemble_join_frame
 from agent_memory.planner.rules import DifferentialRules
 from agent_memory.policy.grouping import GROUP_ID, RECORD_ID
-from adapter_support import fake_model as fake_model
+from adapter_support import _RecordingModel, fake_model as fake_model
 
 
 @pytest.fixture
@@ -82,7 +82,6 @@ def test_heterogeneous_documents_and_restore(aggregates):
 @pytest.mark.parametrize("descriptor", [False, True])
 def test_group_keys_remain_program_owned_with_real_aggregate(monkeypatch, rule, descriptor):
     import lotus
-    from test_sem_agg_batching import _RecordingModel
 
     model = _RecordingModel()
     monkeypatch.setattr(LotusExecutionContext, "configure", lambda self: None)
@@ -235,7 +234,6 @@ def test_aggregate_retraction_reads_current_input_only(aggregates):
 @pytest.mark.parametrize("structured", [False, True])
 def test_real_aggregate_adapter_with_fake_model(monkeypatch, structured):
     import lotus
-    from test_sem_agg_batching import _RecordingModel
 
     monkeypatch.setattr(LotusExecutionContext, "configure", lambda self: None)
     answer = '{"summary":"done","detail":"ok"}' if structured else "done"
@@ -261,7 +259,6 @@ def test_real_aggregate_adapter_with_fake_model(monkeypatch, structured):
 @pytest.mark.parametrize("membership", ["single", "multiple"])
 def test_real_group_join_adapters_with_fake_model(monkeypatch, membership):
     import lotus
-    from test_sem_agg_batching import _RecordingModel
 
     monkeypatch.setattr(LotusExecutionContext, "configure", lambda self: None)
     member = '{"rows":[{"record":0,"group":0}]}'

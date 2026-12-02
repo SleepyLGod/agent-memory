@@ -36,6 +36,39 @@ CANNED_MODEL = "openai/canned-model"
 REAL_RUN_ENV = "AGENT_MEMORY_RUN_DOCETL_E2E"
 
 
+class _RecordingModel:
+    """Return deterministic outputs while retaining every LOTUS batch."""
+
+    max_ctx_len = 32_768
+    max_tokens = 512
+
+    def __init__(self, outputs: Sequence[Sequence[str]] | None = None) -> None:
+        self.calls: list[tuple[list[Any], dict[str, Any]]] = []
+        self._outputs = iter(outputs or ())
+
+    def count_tokens(self, _value: Any) -> int:
+        return 1
+
+    def __call__(self, prompts: list[Any], **kwargs: Any) -> Any:
+        self.calls.append((prompts, dict(kwargs)))
+        try:
+            outputs = tuple(next(self._outputs))
+        except StopIteration:
+            outputs = tuple(_native_output(prompt) for prompt in prompts)
+        if len(outputs) != len(prompts):
+            raise AssertionError("fake output count must match prompts")
+        return SimpleNamespace(outputs=outputs)
+
+
+def _native_output(prompt: Any) -> str:
+    text = str(prompt)
+    if "alpha" in text:
+        return "alpha summary"
+    if "beta" in text:
+        return "beta summary"
+    return "summary"
+
+
 @pytest.fixture
 def fake_model(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
     """Simulate grouping memberships and capture each partition's input."""

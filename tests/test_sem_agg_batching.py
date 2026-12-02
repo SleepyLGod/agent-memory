@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,39 +22,7 @@ from agent_memory.adapters.lotus.sem_agg import (
 )
 from agent_memory.policy.logical import ColumnSpec, QueryExpr
 from agent_memory.policy.aggregates import ArrayAggregateSpec, SemanticAggregateSpec
-
-
-class _RecordingModel:
-    """Return deterministic outputs while retaining every LOTUS batch."""
-
-    max_ctx_len = 32_768
-    max_tokens = 512
-
-    def __init__(self, outputs: Sequence[Sequence[str]] | None = None) -> None:
-        self.calls: list[tuple[list[Any], dict[str, Any]]] = []
-        self._outputs = iter(outputs or ())
-
-    def count_tokens(self, _value: Any) -> int:
-        return 1
-
-    def __call__(self, prompts: list[Any], **kwargs: Any) -> Any:
-        self.calls.append((prompts, dict(kwargs)))
-        try:
-            outputs = tuple(next(self._outputs))
-        except StopIteration:
-            outputs = tuple(_native_output(prompt) for prompt in prompts)
-        if len(outputs) != len(prompts):
-            raise AssertionError("fake output count must match prompts")
-        return SimpleNamespace(outputs=outputs)
-
-
-def _native_output(prompt: Any) -> str:
-    text = str(prompt)
-    if "alpha" in text:
-        return "alpha summary"
-    if "beta" in text:
-        return "beta summary"
-    return "summary"
+from adapter_support import _RecordingModel
 
 
 class _BudgetModel(_RecordingModel):
